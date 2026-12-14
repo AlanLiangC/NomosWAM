@@ -1,0 +1,12 @@
+wan: Wan-AI/Wan2.2-TI2V-5B
+lora_rank: 16
+text_dropout: 0.25
+action_dropout: 0.10
+action_steps: 10
+bridge_steps: 4
+backprop_steps: 2
+tau: [0.2, 0.8]
+cfg_scale: 3.0
+gradient_ratio: 0.10
+gradient_warmup: 100
+checkpoint_blocks: true

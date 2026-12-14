@@ -1,0 +1,161 @@
+"""The process holding gpus.lock is the only process allowed to schedule work."""
+
+import os
+import signal
+import subprocess
+import sys
+import time
+import traceback
+
+from nomoswam.config import RUNS, atomic, read
+from nomoswam.evaluation.client import missing
+from nomoswam.evaluation.metrics import compare
+
+from . import store
+
+
+def devices():
+    visible = os.getenv("CUDA_VISIBLE_DEVICES")
+    if visible is None:
+        try:
+            count = len(subprocess.check_output(["nvidia-smi", "-L"], text=True).splitlines())
+        except (OSError, subprocess.CalledProcessError):
+            count = 0
+        return list(map(str, range(count)))
+    return [x.strip() for x in visible.split(",") if x.strip() and x != "-1"]
+
+
+def signal_training():
+    f = RUNS / "active.json"
+    try:
+        info = read(f)
+    except FileNotFoundError:
+        return
+    if info.get("state") == "training":
+        (RUNS / "experiments" / info["experiment"] / "evaluate.flag").touch()
+
+
+def record_cost(path, world, started):
+    """Keep GPU allocation time across attempts, including interrupted dev rollouts."""
+    ledger = path / "compute.tsv"
+    cost = world * (time.monotonic() - started) / 3600
+    with ledger.open("a") as f:
+        f.write(f"{time.time()}\t{world}\t{cost}\n")
+    return sum(float(line.split()[-1]) for line in ledger.read_text().splitlines())
+
+
+def run(jid, stop=None):
+    job = store.job(jid)
+    if job["state"] != "queued":
+        return
+    path = RUNS / "evaluations" / jid
+    path.mkdir(exist_ok=True, parents=True)
+    started = time.monotonic()
+    accounted = False
+    processes = []
+    world = 0
+    try:
+        if not store.claim(jid):
+            return
+        missing_files = missing(job["benchmark"], [s for s, t in job["cases"]])
+        if missing_files:
+            raise RuntimeError(
+                f"运行 scripts/setup_sim.sh {job['benchmark']}，缺少 {', '.join(missing_files)}"
+            )
+        cards = devices()
+        if not cards:
+            raise RuntimeError("未找到可用的 CUDA 设备")
+        world = min(len(cards), len(job["cases"]) * job["trials"])
+        for rank in range(world):
+            env = {**os.environ, "CUDA_VISIBLE_DEVICES": cards[rank], "OMP_NUM_THREADS": "4"}
+            if cards[rank].isdigit():
+                env["MUJOCO_EGL_DEVICE_ID"] = cards[rank]
+            log = path / f"worker-{rank}.log"
+            with log.open("ab") as f:
+                proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-u",
+                        "-m",
+                        "nomoswam.evaluation.worker",
+                        jid,
+                        str(rank),
+                        str(world),
+                    ],
+                    env=env,
+                    stdout=f,
+                    stderr=f,
+                    start_new_session=True,
+                )
+            processes.append((proc, log))
+        while True:
+            if stop and stop.is_set():
+                store.finish(jid, "queued")
+                return
+            if store.job(jid)["state"] != "running":
+                return
+            if all(p.poll() == 0 for p, _ in processes):
+                break
+            for p, log in processes:
+                if p.poll() not in (None, 0):
+                    raise RuntimeError(f"{log.name}\n" + log.read_text(errors="replace")[-1200:])
+            time.sleep(0.5)
+        current = store.job(jid)
+        if current["done"] != current["total"]:
+            raise RuntimeError("Incomplete simulation output")
+        report = compare(store.episodes(jid))
+        report["gpu_hours"] = record_cost(path, world, started)
+        accounted = True
+        atomic(path / "summary.json", report)
+        store.finish(jid, "completed")
+    except Exception as e:  # noqa: BLE001 - preserve worker failures for the job ledger
+        traceback.print_exc()
+        store.finish(jid, "failed", str(e))
+    finally:
+        for p, _ in processes:
+            if p.poll() is None:
+                try:
+                    os.killpg(p.pid, signal.SIGTERM)
+                    p.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    p.wait()
+                except ProcessLookupError:
+                    pass
+        if world and not accounted:
+            record_cost(path, world, started)
+
+
+def drain(stop=None):
+    store.recover()
+    for jid in store.queued():
+        if stop and stop.is_set():
+            break
+        run(jid, stop)
+
+
+def web_dispatch(stop):
+    while not stop.is_set():
+        try:
+            with store.lease(False) as acquired:
+                if acquired:
+                    drain(stop)
+                elif store.queued():
+                    signal_training()
+        except Exception:  # noqa: BLE001 - log the failure and keep the dispatcher alive
+            traceback.print_exc()
+        stop.wait(2)
+
+
+def wait(jid):
+    while store.job(jid)["state"] in ("queued", "running"):
+        with store.lease(False) as acquired:
+            if acquired:
+                drain()
+            else:
+                signal_training()
+        time.sleep(1)
+    j = store.job(jid)
+    if j["state"] != "completed":
+        raise RuntimeError(j["error"] or j["state"])
+    return read(RUNS / "evaluations" / jid / "summary.json")

@@ -1,0 +1,12 @@
+libero:
+  full_trials: 50
+  replan: 10
+  settle: 30
+  max_steps: {libero_spatial: 400, libero_object: 400, libero_goal: 400, libero_10: 700}
+robotwin:
+  full_trials: 100
+  replan: 24
+  instruction: unseen
+dev_trials: 1
+primary_gain_pp: 3
+max_latency_ratio: 1.05

@@ -1,0 +1,20 @@
+libero:
+  suites: [libero_spatial, libero_object, libero_goal, libero_10]
+  cameras: [image, wrist_image]
+  size: [224, 448]
+  action_dim: 7
+  state_dim: 8
+  fps: 20
+  validation_per_task: 1
+  normalization: minmax
+  epochs: [8, 2]
+robotwin:
+  suites: [demo_clean, demo_randomized]
+  cameras: [cam_high, cam_left_wrist, cam_right_wrist]
+  size: [384, 320]
+  action_dim: 14
+  state_dim: 14
+  fps: 50
+  validation_per_task: 5
+  normalization: zscore
+  epochs: [4, 1]

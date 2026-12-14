@@ -1,0 +1,24 @@
+seeds: [17, 42, 73]
+split_seed: 42
+budgets: [10, 20, 100]
+batch: 64
+lr: [0.0001, 0.00001]
+weight_decay: 0.01
+clip_norm: 1.0
+log_every: 10
+eval_every: 200
+save_every: 1000
+min_gate: 0.60
+variants:
+  B0: {bridge: none, prior: base, objective: supervised, full_video: true}
+  B1: {bridge: none, prior: base, objective: supervised}
+  B2: {bridge: cross, prior: base, objective: supervised}
+  M1: {bridge: cross, prior: base, objective: sds}
+  M2: {bridge: cross, prior: base, objective: double_cfg}
+  M3: {bridge: mot, prior: base, objective: sds}
+  M4: {bridge: cross, prior: domain, objective: sds}
+  M4_soup: {bridge: cross, prior: soup, objective: sds}
+  M5: {bridge: cross, prior: base, objective: mismatch}
+  M5_empty: {bridge: cross, prior: base, objective: empty}
+  M6: {bridge: cross, prior: base, objective: semantic}
+  M6_no_margin: {bridge: cross, prior: base, objective: semantic, no_margin: true}
