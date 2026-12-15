@@ -55,6 +55,11 @@ def main():
     t.add_argument("--cache", action="store_true")
     t.add_argument("--schedule", choices=["early", "legacy"])
     t.add_argument("--feedback-every", type=int, choices=[1, 4, 8])
+    t.add_argument(
+        "--until-step",
+        type=int,
+        help="Validate and save a resumable checkpoint at this global step, without changing the LR schedule",
+    )
     t.add_argument("--no-zero", action="store_true")
     t.add_argument(
         "--smoke", action="store_true", help="One supervised optimizer update and a checkpoint"

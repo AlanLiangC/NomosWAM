@@ -1,12 +1,27 @@
 # NomosWAM
 
-一条示范只记录了一种做法。能不能让机器人先在世界模型里试试自己的动作，再用视频基模判断后果是否符合指令，从而更快学会操作？
+同一个目标可以有很多种做法，抓起碗的同一段动作也可以通向不同的目的地。我们想让机器人从一句话和眼前场景生成目标，预演自己的动作，再判断接下来还有多大机会把事情做成。
 
-主实验用同一批完整示范，比较达到相同仿真成功率所需的 GPU 小时。10% 和 20% 标注另测数据效率。当前实现支持训练和检验这些假设，尚未证明加速。
+主实验使用 100% 动作标注，比较达到相同仿真成功率所需的总 GPU 小时。10% 和 20% 标注另测数据效率。现有代码可运行 B2 监督基线和第一版 M 系列。E1–E3 是下一版研究计划，尚无加速结论。
 
-- [为什么从放碗说起](docs/motivation.md)
-- [代码计划、实验矩阵、验收标准和实测记录](docs/code_plan.md)
+- [研究动机 · 放碗的两种目标和 338 次回放](docs/motivation.md)
+- [代码计划 · E1 共享动作策略、E2 语言生成目标、E3 预演与反馈](docs/code_plan.md)
+- [第一版实现参考 · 现有训练命令、公式和 Web 接口](docs/reference_v1.md)
+- [八卡训练首日记录](docs/training_2026-12-14.md)和[第 28 轮训练分析](docs/analysis_2026-12-15.md)
 - [上游 FastWAM](third_party/FastWAM) 保持独立，固定版本 `7faa71108368fbb3b6885649f112af607427a2d4`。
+
+## 当前工作区的研究材料
+
+本机的 `runs/reports` 指向项目存储 `../../../Artifacts/NomosWAM/reports`。离线 HTML 可以直接打开，配套 ZIP 含复核数据。它们不随 Git 分发。新导出按日期写入该目录。原始数据和权重沿用下方的持久路径。
+
+| 想看什么 | 从仓库根目录打开 |
+|---|---|
+| 同一开头能否完成两个目标 | `runs/reports/2026-12-15/NomosWAM-intent-prefix.html` |
+| 一个训练窗口到底学了什么 | `runs/reports/2026-12-15/NomosWAM-training-explained.html` |
+| B2 前 28 轮曲线、逐任务结果与放碗录像 | `runs/reports/2026-12-15/NomosWAM-20261215.html` |
+| 首日录像和数据包 | `runs/reports/2026-12-14/` |
+
+训练日志、正式恢复点和可部署策略仍在 `runs/experiments`。仿真和队列仍在 `runs/evaluations` 与 `runs/queue.db`。视频潜变量缓存的校验与恢复说明在 `../../../Artifacts/NomosWAM/README.md`。
 
 ## 在当前工作区打开网页
 
@@ -68,21 +83,19 @@ nomos eval --checkpoint libero_10pct-M1-seed42-smoke-s1-0000001 --suite libero_s
 nomos eval --checkpoint robotwin_10pct-M1-seed42-smoke-s1-0000001 --suite demo_clean --task adjust_bottle
 ```
 
-## 测量预训练效率
+## 复现第一版实验
 
-100% 实验默认 M6 和提前介入协议。先用一次更新验证环境，再检查同一场景改变动作时，建议方向有没有带来更好的结果。下方以本机已保存的双卡配置为例。已有该断点时可直接执行第二行。
+当前 CLI 的 100% 实验默认 M6 和提前介入协议。M6 的冻结指令打分没有通过诊断，下面的冒烟检查只验证反向路径。本机已有双卡冒烟断点，可直接执行第二行。
 
 ```bash
 nomos train --experiment libero_100pct --variant M6 --gpus 2 --batch 2 --workers 0 --smoke
 nomos probe --checkpoint libero_100pct-M6-seed42-smoke-s1-0000001 --mode gradient --suite libero_goal --task libero_goal/3
 ```
 
-正式实验默认使用八张 GPU，可能耗时很长。以下命令会自动完成离线验证、开发集仿真、阶段切换、选点及完整评测。用相同命令恢复。门槛不通过时查看 `gate_failed` 和配对诊断，保留失败记录。
+旧版监督对照默认使用八张 GPU。下方示例只用于新运行目录。已有作业要用创建时相同的配置恢复，见[首轮实测命令](docs/training_2026-12-14.md)。本机 B2 已完成第一阶段，第二阶段因通信超时中断，详见[当前实验状态](docs/code_plan.md)。若只跑前 100 步并保存可恢复断点，加 `--until-step 100`。
 
 ```bash
 nomos train --experiment libero_100pct --variant B2 --seed 42
-nomos train --experiment libero_100pct --variant M6 --seed 42
-nomos compare --experiment libero_100pct --baseline B2 --candidate M6 --metric efficiency --seeds 42
 ```
 
-将 `libero_100pct` 换为 `robotwin_100pct` 即可使用双臂基准。三个训练种子、低标注对照、公式与上线检查见[执行计划](docs/code_plan.md)。
+将 `libero_100pct` 换为 `robotwin_100pct` 即可使用双臂基准。完成的配对实验可用 `nomos compare` 复算，具体命令见[第一版实现参考](docs/reference_v1.md)。

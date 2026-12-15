@@ -134,6 +134,29 @@ class RoboTwin:
         )
         return args
 
+    def feasible_scene(self, env, trial, seed, args):
+        """Search the reserved expert seeds once, before any policy has acted."""
+        for candidate in range(seed, seed + 100):
+            try:
+                random.seed(candidate)
+                env.setup_demo(now_ep_num=trial, seed=candidate, is_test=True, **args)
+                try:
+                    result = env.play_once()
+                except AssertionError as exc:
+                    # RoboTwin's choose_grasp_pose returns (None, None) when
+                    # none of this object's contacts admits a grasp.
+                    if str(exc) != "target_pose cannot be None for move action.":
+                        raise
+                    print(f"Expert rejected seed {candidate}: {exc}", flush=True)
+                    continue
+                if env.plan_success and env.check_success():
+                    return candidate, result
+            except self.unstable:
+                continue
+            finally:
+                env.close_env()
+        raise RuntimeError("No expert-feasible RoboTwin seed in reserved interval")
+
     def reset(self, c):
         self.close()
         task = c["task"]
@@ -145,21 +168,7 @@ class RoboTwin:
         instruction = c.get("fixed_prompt")
         # Search once per paired rollout. The other arm reuses the accepted seed and literal prompt.
         if not instruction:
-            for _ in range(100):
-                try:
-                    random.seed(seed)
-                    env.setup_demo(now_ep_num=c["trial"], seed=seed, is_test=True, **args)
-                    result = env.play_once()
-                    ok = env.plan_success and env.check_success()
-                except self.unstable:
-                    ok = False
-                finally:
-                    env.close_env()
-                if ok:
-                    break
-                seed += 1
-            else:
-                raise RuntimeError("No expert-feasible RoboTwin seed in reserved interval")
+            seed, result = self.feasible_scene(env, c["trial"], seed, args)
             random.seed(seed)
             np.random.seed(seed)
             descriptions = self.generate(task, [result["info"]], 100)

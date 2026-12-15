@@ -5,7 +5,7 @@ import os
 import sys
 import time
 from collections import deque
-from contextlib import closing
+from contextlib import closing, nullcontext
 
 import imageio_ffmpeg
 import numpy as np
@@ -19,6 +19,16 @@ from nomoswam.models.prepare import encode, encoder
 from nomoswam.orchestration import store
 
 
+def pretrained_init():
+    # Restricted to the evaluation subprocess. Wan loads the pinned video/VAE
+    # and text weights. Nomos.restore validates all action and adapter keys.
+    if os.getenv("NOMOS_FAST_EVAL_LOAD", "1") != "1":
+        return nullcontext()
+    from transformers.modeling_utils import no_init_weights
+
+    return no_init_weights()
+
+
 class Policy:
     def __init__(self, entry, gate=False):
         from nomoswam.models.bridge import merge
@@ -26,7 +36,8 @@ class Policy:
 
         meta, folder = entry
         self.stats, self.bench = meta["stats"], meta["benchmark"]
-        net = create(self.bench, meta["variant"], "cuda:0", inference=True)
+        with pretrained_init():
+            net = create(self.bench, meta["variant"], "cuda:0", inference=True)
         net.restore(torch.load(folder / "policy.pt", map_location="cpu", weights_only=True, mmap=True))
         self.scorer = net.eval() if gate else None
         if not gate:
@@ -66,7 +77,8 @@ class Text:
         except FileNotFoundError:
             # Novel instructions are encoded once. Never substitute the empty prompt.
             if self.t5 is None:
-                self.t5 = encoder("cpu")
+                with pretrained_init():
+                    self.t5 = encoder("cpu")
             dst = text_file(bench, prompt, True)
             dst.parent.mkdir(exist_ok=True, parents=True)
             tmp = dst.with_suffix(f".{os.getpid()}.tmp")

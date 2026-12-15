@@ -18,9 +18,11 @@ from nomoswam.config import MODEL, TRAIN, atomic, read
 from nomoswam.data.manifest import load_manifest
 from nomoswam.data.samples import Windows, collate
 from nomoswam.models.nomos import create
+from nomoswam.training.prefetch import prefetch_resume
 from nomoswam.training.schedule import interval_end, offset
 from nomoswam.training.semantic import calibrate
 from nomoswam.training.validate import validate
+from nomoswam.training.zero import zero_backward
 
 
 def accelerator(cfg):
@@ -50,14 +52,15 @@ def accelerator(cfg):
     return Accelerator(mixed_precision="bf16", gradient_accumulation_steps=acc, deepspeed_plugin=plugin)
 
 
-def save(acc, model, run, config, doc, progress, validation):
+def save(acc, model, run, config, doc, progress, validation, *, policy_only=False):
     stage = progress["stage"]
     tag = f"s{stage}-{progress['step']:07d}"
     folder = run / "checkpoints" / tag
     prev = read(run / "progress.json") if (run / "progress.json").exists() else {}
     state_dir = run / "resume" / tag
-    # All ranks participate in saving the optimizer, scheduler and RNG state.
-    acc.save_state(str(state_dir), safe_serialization=False)
+    # Only the early diagnostic omits optimizer/RNG state. It is never a resume point.
+    if not policy_only:
+        acc.save_state(str(state_dir), safe_serialization=False)
     acc.wait_for_everyone()
     if acc.is_main_process:
         folder.mkdir(exist_ok=True, parents=True)
@@ -71,15 +74,18 @@ def save(acc, model, run, config, doc, progress, validation):
             "model": MODEL,
             "validation": validation,
             "created": time.time(),
+            "policy_only": policy_only,
         }
         torch.save(model.export(), folder / "policy.tmp")
         (folder / "policy.tmp").replace(folder / "policy.pt")
         atomic(folder / "meta.json", meta)
-        atomic(
-            run / "progress.json", {**progress, "tag": tag, "id": meta["id"], "validation": validation}
-        )
-        if prev.get("tag") and prev["tag"] != tag:
-            shutil.rmtree(run / "resume" / prev["tag"], ignore_errors=True)
+        if not policy_only:
+            atomic(
+                run / "progress.json",
+                {**progress, "tag": tag, "id": meta["id"], "validation": validation},
+            )
+            if prev.get("tag") and prev["tag"] != tag:
+                shutil.rmtree(run / "resume" / prev["tag"], ignore_errors=True)
     acc.wait_for_everyone()
 
 
@@ -91,7 +97,7 @@ def log(run, stats):
     print(stats, flush=True)
 
 
-def main(run):
+def main(run, until_step=None):
     cfg = read(run / "config.json")
     bench = cfg["benchmark"]
     doc = load_manifest(bench, cfg["percent"])
@@ -103,6 +109,10 @@ def main(run):
     step = previous["step"] if resume else 0
     a = accelerator(cfg)
     rank, world = a.process_index, a.num_processes
+    if rank == 0:
+        print(f"Loading {bench} stage {stage} on {world} GPUs at update {step}", flush=True)
+    if resume:
+        load_state = prefetch_resume(a, run / "resume" / previous["tag"])
     set_seed(cfg["seed"])
     net = create(bench, cfg["variant"], str(a.device))
     start_step = offset(run, cfg)
@@ -129,7 +139,7 @@ def main(run):
     )
     model, opt = a.prepare(net, opt)
     if resume:
-        a.load_state(str(run / "resume" / previous["tag"]))
+        load_state()
     else:
         set_seed(cfg["seed"] + stage * 100, device_specific=True)
     batch = cfg["batch"]
@@ -166,7 +176,10 @@ def main(run):
     last = step
     sums = {}
     occurrences = {}
+    waiting = 0.0
+    ready = time.monotonic()
     for samples in loader:
+        waiting += time.monotonic() - ready
         warm = max(1, min(total // 20, 500))
         factor = min((step + 1) / warm, 1.0) * (
             0.5 + 0.5 * math.cos(math.pi * max(0, step - warm) / max(1, total - warm))
@@ -178,7 +191,8 @@ def main(run):
             loss, metrics = model(samples, step, feedback=step % every == 0)
             if not torch.isfinite(loss):
                 raise FloatingPointError(f"Nonfinite loss at {step}")
-            a.backward(loss)
+            with zero_backward(cfg["zero"] and os.getenv("NOMOS_ZERO_CACHE", "1") == "1"):
+                a.backward(loss)
             if a.sync_gradients:
                 norm = a.clip_grad_norm_(params, TRAIN["clip_norm"])
             opt.step()
@@ -187,14 +201,22 @@ def main(run):
             sums[k] = sums.get(k, 0.0) + value.detach().float()
             occurrences[k] = occurrences.get(k, 0) + 1
         if not a.sync_gradients:
+            ready = time.monotonic()
             continue
         step += 1
         at_end = step >= next_epoch
-        checkpoint = at_end or step % TRAIN["save_every"] == 0
+        pause = start_step + step == until_step
+        checkpoint = at_end or pause or step % TRAIN["save_every"] == 0
         val = {}
-        if step % TRAIN["eval_every"] == 0 or at_end and not cfg["smoke"]:
+        # A fixed early diagnostic catches a bad run before the first long development interval.
+        first_check = stage == 1 and step in (10, 100) and not cfg["smoke"]
+        if pause or first_check or step % TRAIN["eval_every"] == 0 or at_end and not cfg["smoke"]:
             val = validate(
-                net, doc, rank, world, full=step == total or (early and at_end and stage == 1)
+                net,
+                doc,
+                rank,
+                world,
+                full=pause or first_check or step == total or (early and at_end and stage == 1),
             )
             if a.is_main_process:
                 atomic(run / "validation" / f"s{stage}-{step}.json", val)
@@ -222,14 +244,16 @@ def main(run):
                         peak_gb=torch.cuda.max_memory_allocated() / 1e9,
                         validation=val,
                         samples_s=batch * (step - last) / sec,
+                        loader_wait_s=waiting,
                         eta_s=sec * (total - step) / (step - last),
                         **dict(zip(sums, avg)),
                     ),
                 )
             sums = {}
             occurrences = {}
+            waiting = 0.0
             start, last = time.monotonic(), step
-        if checkpoint:
+        if checkpoint or (first_check and step == 100):
             prog = {
                 "stage": stage,
                 "step": step,
@@ -243,16 +267,20 @@ def main(run):
                     ((step // TRAIN["save_every"]) + 1) * TRAIN["save_every"],
                 ),
             }
-            save(a, net, run, cfg, doc, prog, val)
+            save(a, net, run, cfg, doc, prog, val, policy_only=not checkpoint)
+            if not checkpoint:
+                ready = time.monotonic()
+                continue
             exit_flag = torch.tensor(
-                [int(at_end or bool((run / "evaluate.flag").exists()))], device=a.device
+                [int(pause or at_end or (run / "evaluate.flag").exists())], device=a.device
             )
             if world > 1:
                 dist.broadcast(exit_flag, 0)
             if exit_flag.item():
                 break
+        ready = time.monotonic()
     a.end_training()
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else None)

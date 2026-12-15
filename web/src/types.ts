@@ -135,6 +135,7 @@ export const status: Record<string, string> = {
   failed: '出错',
   cancelled: '已取消',
   training: '训练中',
+  paused: '已暂停',
   gate_failed: '未通过验证',
   smoke_completed: '冒烟完成',
   evaluating: '评测中',

@@ -1,4 +1,5 @@
 from collections import Counter
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -9,7 +10,41 @@ from nomoswam.data import samples
 from nomoswam.data.manifest import split, tasks
 from nomoswam.evaluation.client import scene
 from nomoswam.evaluation.metrics import compare, gate
+from nomoswam.evaluation.simulator import RoboTwin
 from nomoswam.training.validate import hold
+
+
+def test_robotwin_missing_grasp_only_rejects_expert_seed():
+    sim = RoboTwin.__new__(RoboTwin)
+    sim.unstable = ArithmeticError
+    attempts, closed = [], []
+
+    def play():
+        if len(attempts) == 1:
+            raise AssertionError("target_pose cannot be None for move action.")
+        return {"info": "ok"}
+
+    env = SimpleNamespace(
+        setup_demo=lambda **kwargs: attempts.append(kwargs["seed"]),
+        play_once=play,
+        plan_success=True,
+        check_success=lambda: True,
+        close_env=lambda: closed.append(attempts[-1]),
+    )
+    assert sim.feasible_scene(env, 0, 77, {}) == (78, {"info": "ok"})
+    assert attempts == closed == [77, 78]
+    env.plan_success = False
+    with pytest.raises(RuntimeError, match="No expert-feasible"):
+        sim.feasible_scene(env, 0, 100, {})
+    assert attempts == closed == [77, 78, *range(100, 200)]
+
+    def other_error():
+        raise AssertionError("unexpected planner error")
+
+    env.play_once = other_error
+    with pytest.raises(AssertionError, match="unexpected planner error"):
+        sim.feasible_scene(env, 0, 200, {})
+    assert closed[-1] == 200
 
 
 def test_budgets():

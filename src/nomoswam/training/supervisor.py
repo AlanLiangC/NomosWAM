@@ -66,7 +66,7 @@ def status(run, state, **kw):
     print(value, flush=True)
 
 
-def segment(run, cfg):
+def segment(run, cfg, until_step=None):
     status(run, "training", stage=cfg["stage"])
     (run / "evaluate.flag").unlink(missing_ok=True)
     cmd = [
@@ -81,6 +81,8 @@ def segment(run, cfg):
         "nomoswam.training.worker",
         str(run),
     ]
+    if until_step is not None:
+        cmd.append(str(until_step))
     t = time.monotonic()
     try:
         subprocess.run(
@@ -157,6 +159,16 @@ def train(args):
     with store.lease():
         store.recover()
         cfg = configuration(args)
+        until_step = getattr(args, "until_step", None)
+        if until_step is not None and (cfg["smoke"] or not 0 < until_step < sum(cfg["totals"])):
+            raise ValueError("--until-step requires a positive, non-final step of a regular run")
+
+        def advance():
+            if until_step is None:
+                segment(run, cfg)
+            else:
+                segment(run, cfg, until_step)
+
         run.mkdir(exist_ok=True, parents=True)
         if (run / "config.json").exists():
             prev = read(run / "config.json")
@@ -171,8 +183,17 @@ def train(args):
             while True:
                 stage = cfg["stage"]
                 prog = read(run / "progress.json") if (run / "progress.json").exists() else {}
+                if until_step is not None and prog.get("global_step", 0) >= until_step:
+                    existing = run / "status.json"
+                    if existing.exists() and read(existing)["state"] in ("completed", "gate_failed"):
+                        return
+                    if prog["stage"] == stage and prog.get("dev_due"):
+                        score = evaluate(run, prog["id"], "dev")
+                        dev_point(run, cfg, prog, score)
+                    status(run, "paused", checkpoint=prog["id"], global_step=prog["global_step"])
+                    return
                 if prog.get("stage") != stage:
-                    segment(run, cfg)
+                    advance()
                     continue
                 # An interrupted epoch-end evaluation is part of the saved segment.
                 # Finish it before advancing the training cursor.
@@ -190,7 +211,7 @@ def train(args):
                 switch = stage == 1 and cfg.get("schedule") == "early" and due and passed
                 total = cfg["totals"][0] if stage == 1 else sum(cfg["totals"]) - offset(run, cfg)
                 if not switch and prog["step"] < total:
-                    segment(run, cfg)
+                    advance()
                     continue
                 if cfg["smoke"]:
                     status(run, "smoke_completed", checkpoint=prog["id"])
