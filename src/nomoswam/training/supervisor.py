@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 
-from nomoswam.config import BENCH, MODEL, RUNS, TRAIN, atomic, digest, read
+from nomoswam.config import BENCH, EVAL, INTENT, MODEL, RUNS, TRAIN, VARIANTS, atomic, digest, read
 from nomoswam.data.manifest import load_manifest
 from nomoswam.evaluation.metrics import semantic_gate
 from nomoswam.orchestration import dispatch, store
@@ -25,6 +25,13 @@ def configuration(args):
         raise ValueError("Invalid batch")
     per = math.ceil(n / args.batch)
     schedule = args.schedule or ("early" if p == 100 else "legacy")
+    if args.variant == "E1" and schedule != "intent":
+        raise ValueError("E1 requires --schedule intent")
+    extra = {}
+    if schedule == "intent":
+        if p != INTENT["common"]["annotation_percent"] or args.variant not in ("B2", "E1"):
+            raise ValueError("The intent schedule compares B2 and E1 on 100% labelled episodes")
+        extra = {"method": digest(VARIANTS[args.variant]), "deployment": "language"}
     semantic = args.variant.startswith("M6")
     every = args.feedback_every or (8 if semantic else 1)
     if not 1 <= args.gpus <= len(dispatch.devices()):
@@ -55,7 +62,12 @@ def configuration(args):
         "zero": not args.no_zero,
         "smoke": args.smoke,
         "gpus": args.gpus,
-        "protocol": digest([BENCH, MODEL, TRAIN, schedule]),
+        "protocol": (
+            digest([BENCH, MODEL, TRAIN, EVAL, INTENT["common"]])
+            if extra
+            else digest([BENCH, MODEL, TRAIN, schedule])
+        ),
+        **extra,
     }
 
 
@@ -110,6 +122,8 @@ def dev_point(run, cfg, prog, score):
         cal = run / "margins.json"
         windows = len(read(cal)["samples"]) if cal.exists() else 0
         dev_cost = dev.get("gpu_hours", 0) + sum(v["dev_gpu_hours"] for v in points.values())
+        preparation = run / "preparation.json"
+        prep = read(preparation)["gpu_hours"] if preparation.is_file() else 0
         points[prog["id"]] = dict(
             step=step,
             stage=cfg["stage"],
@@ -118,7 +132,8 @@ def dev_point(run, cfg, prog, score):
             train_hours=used / cfg["gpus"],
             gpu_hours=used,
             dev_gpu_hours=dev.get("gpu_hours", 0),
-            total_gpu_hours=used + dev_cost,
+            total_gpu_hours=used + dev_cost + prep,
+            preparation_gpu_hours=prep,
             semantic=semantic,
             **counts(cfg, step, switch, windows),
         )

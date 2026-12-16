@@ -2,11 +2,14 @@
 
 import argparse
 import json
+import os
+import tempfile
 
-from nomoswam.config import BACKBONE, BENCH, DATA, ROOT, TRAIN, WAN, atomic
+from nomoswam.config import BACKBONE, BENCH, DATA, ROOT, RUNS, RUNTIME, TRAIN, VARIANTS, WAN, atomic
 from nomoswam.data.manifest import audit, manifest_file, prepare
 from nomoswam.evaluation.client import missing
 from nomoswam.orchestration import dispatch, reports, store
+from nomoswam.storage import configure_storage
 from nomoswam.training.supervisor import experiments, train
 
 
@@ -14,6 +17,12 @@ def doctor():
     weights = list(WAN.glob("diffusion_pytorch_model*.safetensors"))
     return {
         "visible_gpus": dispatch.devices(),
+        "storage": {
+            "temp": tempfile.gettempdir(),
+            "cache": os.getenv("XDG_CACHE_HOME"),
+            "runtime": str(RUNTIME),
+            "runs": str(RUNS),
+        },
         "dataset": str(DATA),
         "weights": str(WAN),
         "shards": len(weights),
@@ -33,6 +42,7 @@ def doctor():
 
 
 def main():
+    configure_storage(ROOT)
     parser = argparse.ArgumentParser(prog="nomos")
     modes = parser.add_subparsers(dest="command", required=True)
     modes.add_parser("doctor").add_argument(
@@ -46,14 +56,14 @@ def main():
     a.add_argument("--device", default="cuda")
     t = modes.add_parser("train")
     t.add_argument("--experiment", required=True, choices=experiments())
-    t.add_argument("--variant", choices=TRAIN["variants"])
+    t.add_argument("--variant", choices=VARIANTS)
     t.add_argument("--seed", type=int, default=42)
     t.add_argument("--gpus", type=int, default=8)
     t.add_argument("--batch", type=int, default=TRAIN["batch"])
     t.add_argument("--micro", type=int, default=1)
     t.add_argument("--workers", type=int, default=2)
     t.add_argument("--cache", action="store_true")
-    t.add_argument("--schedule", choices=["early", "legacy"])
+    t.add_argument("--schedule", choices=["early", "legacy", "intent"])
     t.add_argument("--feedback-every", type=int, choices=[1, 4, 8])
     t.add_argument(
         "--until-step",
@@ -91,11 +101,11 @@ def main():
     c = modes.add_parser("compare")
     c.add_argument("--experiment", required=True, choices=experiments())
     c.add_argument("--seeds", type=int, nargs="+", default=TRAIN["seeds"])
-    c.add_argument("--baseline", choices=TRAIN["variants"], default="B2")
-    c.add_argument("--candidate", choices=TRAIN["variants"])
+    c.add_argument("--baseline", choices=VARIANTS, default="B2")
+    c.add_argument("--candidate", choices=VARIANTS)
     c.add_argument("--output")
     c.add_argument("--metric", choices=["success", "efficiency"], default="success")
-    c.add_argument("--schedule", choices=["early", "legacy"])
+    c.add_argument("--schedule", choices=["early", "legacy", "intent"])
     c.add_argument("--feedback-every", type=int, choices=[1, 4, 8], help="Candidate feedback period")
     s = modes.add_parser("serve")
     s.add_argument("--port", type=int, default=8772)
@@ -104,6 +114,8 @@ def main():
         field = "variant" if args.command == "train" else "candidate"
         if getattr(args, field) is None:
             setattr(args, field, "M6" if args.experiment.endswith("_100pct") else "M1")
+        if getattr(args, field) == "E1" and args.schedule is None:
+            args.schedule = "intent"
     if args.command == "prepare":
         for b in BENCH if args.benchmark == "all" else [args.benchmark]:
             prepare(b)

@@ -89,12 +89,15 @@ def current_state(ep, start):
     return np.asarray(next(islice(batches, start, None)).column(0)[0].as_py(), dtype=np.float32)
 
 
-def sample(ep, start, stats, labelled, cache=False):
+def sample(ep, start, stats, labelled, cache=False, *, archive=None, horizon=None):
     bench = ep["bench"]
     if not 0 <= start <= ep["length"] - (33 if labelled else 1):
         raise IndexError(start)
+    if (archive or horizon) and not labelled:
+        raise ValueError("Future features require labelled windows")
     if labelled:
-        rows = pq.read_table(file_of(ep), columns=["observation.state", "action"]).slice(start, 32)
+        table = pq.read_table(file_of(ep), columns=["observation.state", "action"], use_threads=False)
+        rows = table.slice(start, 32)
         state = np.asarray(rows["observation.state"][0].as_py(), dtype=np.float32)
         action = np.array(rows["action"].to_pylist(), dtype=np.float32)
     else:
@@ -105,10 +108,23 @@ def sample(ep, start, stats, labelled, cache=False):
     }
     if labelled:
         out["action"] = torch.from_numpy(normalize(action, stats["action"], bench))
+    if horizon:
+        q = np.asarray(
+            [table["observation.state"][start + h].as_py() for h in (horizon, 32)], dtype=np.float32
+        )
+        out["future_proprio"] = torch.from_numpy(normalize(q, stats["state"], bench))
+    if archive:
+        from .goals import cached_frame
+
+        latent = cached_frame(archive, ep, start)
+        if latent is not None:
+            out["latent"] = latent
     count = 9 if labelled else 1
     key = f"{DATA.name}/{bench}/{ep['suite']}/{ep['id']}-{start}-{count}.pt"
     cached = RUNTIME / "latent-v1" / key
-    if cache and cached.is_file():
+    if "latent" in out:
+        pass
+    elif cache and cached.is_file():
         out["latent"] = torch.load(cached, map_location="cpu", weights_only=True)
     else:
         out["video"] = video(ep, start, count)
@@ -137,7 +153,10 @@ def collate(samples):
 class Windows(torch.utils.data.Dataset):
     """Epoch-local deterministic sample stream, resumable by index."""
 
-    def __init__(self, doc, seed, mixed, cache=False, margins=None):
+    def __init__(self, doc, seed, mixed, cache=False, margins=None, intent=None):
+        if intent and (doc.get("percent") != 100 or mixed):
+            raise ValueError("Intent training requires fully labelled data")
+        self.intent = intent
         self.doc, self.seed, self.mixed, self.cache = doc, seed, mixed, cache
         self.margins = margins
         self.current_pool = doc["train"] if doc.get("percent") == 100 else doc["unlabelled"]
@@ -156,6 +175,10 @@ class Windows(torch.utils.data.Dataset):
         i = int(np.searchsorted(self.ends, idx, side="right"))
         start = idx - (int(self.ends[i - 1]) if i else 0)
         ep = self.doc["train"][i]
+        if self.intent:
+            from .goals import intent_sample
+
+            return {"label": intent_sample(self.doc, ep, start, self.seed, idx, self.cache, self.intent)}
         out = {"label": sample(ep, start, self.doc["stats"], True, self.cache)}
         if mixed:
             rng = random.Random(f"{self.seed}/{idx}")

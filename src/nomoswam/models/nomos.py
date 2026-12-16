@@ -8,9 +8,12 @@ import torch
 from fastwam.models.wan22.fastwam import FastWAM
 from torch import nn
 
-from nomoswam.config import BACKBONE, BENCH, MODEL, TRAIN, WAN_ID, fastwam_env
+from nomoswam.config import BACKBONE, BENCH, EVAL, MODEL, VARIANTS, WAN_ID, fastwam_env
+from nomoswam.data.goals import spatial
 from nomoswam.data.samples import context
 from nomoswam.models.bridge import Adapter, adapt, policy_field, prior_mode, video_flow
+from nomoswam.models.dynamics import ForwardModel
+from nomoswam.models.intent import IntentProjection, head_metrics
 from nomoswam.models.prepare import model_args
 from nomoswam.objectives import flow
 
@@ -39,7 +42,7 @@ class Nomos(nn.Module):
     def __init__(self, core, variant, empty):
         super().__init__()
         self.core = core
-        self.options = TRAIN["variants"][variant]
+        self.options = VARIANTS[variant]
         self.cfg = dict(MODEL)
         self.kind = self.options["bridge"]
         self.domain = self.options["prior"] == "domain"
@@ -54,6 +57,16 @@ class Nomos(nn.Module):
             self.project = None
         self.register_buffer("empty", empty.to(core.device, core.torch_dtype), persistent=False)
         self.register_buffer("calibration", torch.zeros((), device=core.device))
+        self.intent = None
+        if variant == "E1":
+            channels = core.video_expert.in_dim
+            bench = "libero" if core.action_expert.action_dim == 7 else "robotwin"
+            self.intent = IntentProjection(channels, core.text_dim, len(empty)).to(
+                core.device, core.torch_dtype
+            )
+            self.dynamics = ForwardModel(
+                channels, core.proprio_dim, core.action_expert.action_dim, EVAL[bench]["replan"]
+            ).to(core.device, core.torch_dtype)
         self.frozen_action = None
         self.set_stage(1)
 
@@ -63,6 +76,9 @@ class Nomos(nn.Module):
         self.core.eval()
         self.core.action_expert.requires_grad_(True)
         if stage == 1:
+            if self.intent is not None:
+                self.intent.requires_grad_(True)
+                self.dynamics.requires_grad_(True)
             self.core.proprio_encoder.requires_grad_(True)
             if self.options.get("full_video"):
                 self.core.video_expert.requires_grad_(True)
@@ -89,7 +105,9 @@ class Nomos(nn.Module):
         return {
             k: p.detach().cpu()
             for k, p in self.named_parameters()
-            if k.startswith(("core.action_expert.", "core.proprio_encoder.", "project."))
+            if k.startswith(
+                ("core.action_expert.", "core.proprio_encoder.", "project.", "intent.", "dynamics.")
+            )
             or (
                 k.startswith("core.video_expert.")
                 and (self.options.get("full_video") or ".delta." in k or ".domain." in k)
@@ -100,7 +118,9 @@ class Nomos(nn.Module):
         expected = {
             k
             for k, p in self.named_parameters()
-            if k.startswith(("core.action_expert.", "core.proprio_encoder.", "project."))
+            if k.startswith(
+                ("core.action_expert.", "core.proprio_encoder.", "project.", "intent.", "dynamics.")
+            )
             or (
                 k.startswith("core.video_expert.")
                 and (self.options.get("full_video") or ".delta." in k or ".domain." in k)
@@ -138,8 +158,8 @@ class Nomos(nn.Module):
             return self.move(row["latent"])
         return self.core.vae.model.encode(self.move(row["video"]), self.core.vae.scale)
 
-    def field(self, z, row):
-        c = self.move(row["context"])
+    def field(self, z, row, condition=None):
+        c = self.move(row["context"]) if condition is None else condition
         mask = torch.ones(c.shape[:2], dtype=torch.bool, device=c.device)
         ctx, mask = self.core._append_proprio_to_context(c, mask, self.move(row["proprio"]))
         return policy_field(self.core, z[:, :, :1], ctx, mask, self.cfg["checkpoint_blocks"]), ctx
@@ -157,6 +177,7 @@ class Nomos(nn.Module):
             project=self.project,
             keep=keep,
             mot_action=mot,
+            keep_blocks=self.cfg.get("keep_video_blocks", 0),
             recompute=self.cfg["checkpoint_blocks"],
         )
 
@@ -194,15 +215,54 @@ class Nomos(nn.Module):
             (g,) = torch.autograd.grad(losses.mean(), x)
         return g.detach(), score.detach(), losses.detach()
 
+    @torch.no_grad()
+    def targets(self, row):
+        if "goal_features" in row:
+            return self.move(row["goal_features"])
+        rgb = row["goal_pixels"]
+        frames = rgb.flatten(0, 1).unsqueeze(2)
+        z = self.latent({"video": frames})
+        return spatial(z[:, :, 0]).to(z.dtype).unflatten(0, (len(rgb), 3))
+
     def supervised(self, row):
         z = self.latent(row)
         action = self.move(row["action"])
-        fn, ctx = self.field(z, row)
+        cond = None
+        if self.intent is not None:
+            now = spatial(z[:, :, 0]).to(z.dtype)
+            goals = self.targets(row)
+            routes = row["route"].to(z.device, non_blocking=True)
+            cond = self.intent(now, goals[:, 2], self.move(row["context"]), routes)
+        fn, ctx = self.field(z, row, cond)
         sched = self.core.train_action_scheduler
         noisy, t, target = flow.corrupt(action, sched)
-        pred = fn(noisy, t)
+        if self.intent is not None:
+            features = []
+
+            def observe(_, inputs, output):
+                features.append(inputs[0].detach())
+
+            with self.core.action_expert.head.register_forward_hook(observe):
+                pred = fn(noisy, t)
+        else:
+            pred = fn(noisy, t)
         loss = flow.flow_loss(pred, target, sched, t)
         metrics = {"action_fm": loss.detach()}
+        if self.intent is not None:
+            metrics.update(head_metrics(features[0], pred, target, sched.training_weight(t), routes))
+            metrics["fallback_count"] = row["fallback"].to(z.device).sum()
+            metrics["goal_offset"] = row["goal_offset"].to(z.device).float().mean()
+            if self.stage == 1:
+                dynamics, parts = self.dynamics.loss(
+                    now,
+                    self.move(row["proprio"]),
+                    action,
+                    goals[:, :2],
+                    self.move(row["future_proprio"]),
+                    self.options["proprio_weight"],
+                )
+                metrics.update(parts, forward_loss=dynamics.detach())
+                loss = loss + self.options["forward_weight"] * dynamics
         if self.stage == 2:
             return loss, metrics, pred
         schedule = self.core.train_video_scheduler

@@ -37,6 +37,10 @@ def decode(row):
         raise KeyError("Unknown evaluation")
     out = dict(row)
     out.update(json.loads(out.pop("config")))
+    if out["benchmark"] == "libero":
+        # Pre-versioned jobs were rendered at 256. Retries must keep that protocol.
+        out.setdefault("render_size", 256)
+        out.setdefault("video_stride", 1)
     return out
 
 
@@ -122,6 +126,12 @@ def submit(
         "instruction": instruction,
         "auto": auto,
     }
+    if bench == "libero":
+        semantic = all(reg[c][0].get("variant") == "Semantic" for c in checkpoints)
+        config.update(
+            render_size=EVAL[bench]["render_size"],
+            video_stride=EVAL[bench]["full_video_stride"] if semantic and preset == "full" else 1,
+        )
     jid = uuid.uuid4().hex[:16]
     with closing(db()) as con:
         con.execute(
@@ -144,6 +154,20 @@ def episodes(jid):
             json.loads(r[0])
             for r in con.execute("SELECT payload FROM episodes WHERE job=? ORDER BY idx", (jid,))
         ]
+
+
+def recent_rate(jid):
+    """Measure completed rollouts in insertion order, independent of task indexes."""
+    with closing(db()) as con:
+        rows = con.execute(
+            """SELECT json_extract(payload, '$.completed') FROM episodes
+            WHERE job=? ORDER BY rowid DESC LIMIT 120""",
+            (jid,),
+        )
+        times = [t for (t,) in rows if t is not None]
+    if len(times) < 16 or max(times) <= min(times):
+        return None
+    return round((len(times) - 1) / (max(times) - min(times)), 2)
 
 
 def pair(eid):
@@ -179,15 +203,31 @@ def episode_page(jid, success, offset, limit):
 
 
 def record(jid, idx, payload):
-    with closing(db()) as con:
-        con.execute("BEGIN IMMEDIATE")
-        cur = con.execute(
-            "INSERT OR IGNORE INTO episodes VALUES(?,?,?,?)",
-            (payload["id"], jid, idx, json.dumps(payload, ensure_ascii=False, allow_nan=False)),
-        )
-        if cur.rowcount:
-            con.execute("UPDATE jobs SET done=done+1,updated=? WHERE id=?", (time.time(), jid))
-        con.commit()
+    # A fast rollout can finish on dozens of lanes at once. Give them a
+    # single writer on the project volume, before opening a DB transaction.
+    encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+    RUNS.mkdir(exist_ok=True, parents=True)
+    with (RUNS / "episodes.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for attempt in range(3):
+            try:
+                with closing(db()) as con:
+                    con.execute("BEGIN IMMEDIATE")
+                    cur = con.execute(
+                        "INSERT OR IGNORE INTO episodes VALUES(?,?,?,?)",
+                        (payload["id"], jid, idx, encoded),
+                    )
+                    if cur.rowcount:
+                        con.execute(
+                            "UPDATE jobs SET done=done+1,updated=? WHERE id=?", (time.time(), jid)
+                        )
+                    con.commit()
+                return
+            except sqlite3.OperationalError as exc:
+                code = getattr(exc, "sqlite_errorcode", 0) & 255
+                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or attempt == 2:
+                    raise
+                time.sleep(0.05 * 2**attempt)
 
 
 def ep_dir(eid, live=False):

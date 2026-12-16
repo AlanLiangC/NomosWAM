@@ -1,5 +1,6 @@
 """Launched with the isolated simulator Python. The inherited pipe is private to the worker."""
 
+import hashlib
 import importlib
 import os
 import random
@@ -23,11 +24,47 @@ class Libero:
         self.root = root / "libero/libero"
         self.env = None
         self.task = None
+        self.render_size = None
+        self.goal_specs = {}
+        self.checks = {}
+
+    def training_checks(self, c):
+        """Reuse native predicates only within the shared LIBERO-Goal scene."""
+        if not c.get("outcome_checks"):
+            return {}
+        if not c["dev"] or c["suite"] != "libero_goal":
+            raise ValueError("Extra goal predicates are restricted to training resets in LIBERO-Goal")
+        if not self.goal_specs:
+            from libero.libero.envs.bddl_utils import robosuite_parse_problem
+
+            suite = self.benchmark.get_benchmark_dict()["libero_goal"]()
+            for i in range(10):
+                task = suite.get_task(i)
+                path = self.root / "bddl_files" / task.problem_folder / task.bddl_file
+                self.goal_specs[task.language] = robosuite_parse_problem(str(path))["goal_state"]
+        objects = self.env.env.object_states_dict
+        return {
+            label: goal
+            for label, goal in self.goal_specs.items()
+            if goal and all(arg in objects for state in goal for arg in state[1:])
+        }
+
+    def outcomes(self):
+        if not self.checks:
+            return {}
+        evaluate = self.env.env._eval_predicate
+        return {"outcomes": {k: all(evaluate(s) for s in goal) for k, goal in self.checks.items()}}
 
     def reset(self, c):
         import torch
 
-        if self.task != c["task"]:
+        size = c["render_size"]
+        if size not in (256, 512):
+            raise ValueError(f"Unsupported LIBERO camera resolution {size}")
+        seed = c["scene_seed"]
+        np.random.seed(seed)
+        random.seed(seed)
+        if self.env is None or c.get("rebuild") or self.task != c["task"] or self.render_size != size:
             self.close()
             suite = self.benchmark.get_benchmark_dict()[c["suite"]]()
             # LeRobot task_index is in a different order from the simulator.
@@ -35,7 +72,10 @@ class Libero:
                 suite.get_task(i) for i in range(10) if suite.get_task(i).language == c["language"]
             ]
             f = self.root / "bddl_files" / task.problem_folder / task.bddl_file
-            self.env = self.factory(bddl_file_name=str(f), camera_heights=256, camera_widths=256)
+            self.env = self.factory(bddl_file_name=str(f), camera_heights=size, camera_widths=size)
+            # LIBERO appends samplers on every hard reset. Restore the list present on
+            # first construction or fixed fixtures drift even with identical qpos and seeds.
+            self.initial_samplers = tuple(self.env.env.object_property_initializers)
             self.states = torch.load(
                 self.root / "init_files" / task.problem_folder / task.init_states_file,
                 map_location="cpu",
@@ -43,7 +83,10 @@ class Libero:
             )
             self.instruction = task.language
             self.task = c["task"]
-        seed = c["scene_seed"]
+            self.render_size = size
+        if self.instruction != c["language"]:
+            raise ValueError("Task and language mismatch")
+        self.env.env.object_property_initializers[:] = self.initial_samplers
         np.random.seed(seed)
         random.seed(seed)
         self.env.seed(seed)
@@ -53,33 +96,108 @@ class Libero:
             obs = self.env.reset()
         else:
             obs = self.env.set_init_state(self.states[c["trial"]])
-        for _ in range(c["settle"]):
-            obs, _, _, _ = self.env.step([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0])
+        if c["settle"]:
+            for obs, _, _ in self._steps([[0.0] * 6 + [-1.0]] * c["settle"], c["settle"], False):
+                pass
+        self.checks = self.training_checks(c)
+        frame = self.pack(obs)
+        if any(v.shape != (size, size, 3) or v.dtype != np.uint8 for v in frame["images"]):
+            raise ValueError("Unexpected LIBERO camera shape or dtype")
         return dict(
-            **self.pack(obs),
+            **frame,
+            render_size=size,
+            **self.outcomes(),
             scene_state=self.env.get_sim_state(),
+            observation_hash=hashlib.sha256(
+                frame["state"].tobytes() + b"".join(v.tobytes() for v in frame["images"])
+            ).hexdigest(),
+            layout_hash=hashlib.sha256(
+                self.env.sim.model.body_pos.tobytes() + self.env.sim.model.body_quat.tobytes()
+            ).hexdigest(),
             instruction=self.instruction,
             scene_seed=seed,
             limit=c["limit"],
         )
 
     @staticmethod
-    def pack(obs):
+    def proprio(obs):
         from robosuite.utils.transform_utils import quat2axisangle
 
         q = obs["robot0_eef_quat"].copy()
-        state = np.concatenate(
+        return np.concatenate(
             (obs["robot0_eef_pos"], quat2axisangle(q), obs["robot0_gripper_qpos"])
         ).astype("float32")
-        images = [
+
+    @staticmethod
+    def images(obs):
+        return [
             np.ascontiguousarray(obs[k][::-1, ::-1])
             for k in ("agentview_image", "robot0_eye_in_hand_image")
         ]
-        return {"state": state, "images": images}
+
+    def pack(self, obs):
+        return {"state": self.proprio(obs), "images": self.images(obs)}
 
     def step(self, action):
         obs, _, done, _ = self.env.step(action)
         return dict(**self.pack(obs), success=bool(done), done=bool(done))
+
+    def _steps(self, actions, stride, stop_on_success=True):
+        """Skip unused pixels only. Never reset or force-advance the sensor clocks."""
+        env = self.env.env
+        cameras = [env._observables[k] for k in ("agentview_image", "robot0_eye_in_hand_image")]
+        sensors = [camera._sensor for camera in cameras]
+
+        def unused(_cache):
+            return np.zeros((2, 2, 3), np.uint8)
+
+        unused.__modality__ = sensors[0].__modality__
+
+        try:
+            for count, a in enumerate(actions, 1):
+                capture = count % stride == 0 or count == len(actions)
+                for cam, sensor in zip(cameras, sensors):
+                    cam._sensor = sensor if capture else unused
+                obs, _, done, _ = self.env.step(a)
+                terminal = stop_on_success and bool(done)
+                if terminal and not capture:
+                    # Capture an early termination without resampling robot sensors.
+                    for cam, sensor in zip(cameras, sensors):
+                        obs[cam.name] = sensor(env._obs_cache)
+                yield obs, terminal, capture or terminal
+                if terminal:
+                    break
+        finally:
+            for cam, sensor in zip(cameras, sensors):
+                cam._sensor = sensor
+
+    def advance(self, data):
+        actions, stride = data["actions"], data["stride"]
+        if not len(actions) or stride < 1:
+            raise ValueError("Empty action sequence or invalid video stride")
+        states, frames = [], []
+        for obs, done, capture in self._steps(actions, stride):
+            states.append(self.proprio(obs))
+            if capture:
+                frames.append(self.images(obs))
+        if any(v.shape != (self.render_size, self.render_size, 3) for pair in frames for v in pair):
+            raise RuntimeError("A required LIBERO camera observation was skipped")
+        return dict(
+            images=frames[-1],
+            frames=frames,
+            state=states[-1],
+            states=np.stack(states),
+            success=done,
+            done=done,
+            executed=len(states),
+            **self.outcomes(),
+        )
+
+    def chunk(self, actions):
+        data = self.advance({"actions": actions, "stride": len(actions)})
+        data.pop("frames")
+        data.pop("states")
+        return data
 
     def progress(self, task):
         if task not in ("libero_goal/3", "libero_goal/4"):
@@ -223,7 +341,7 @@ def main():
             op, data = channel.recv()
             if op == "stop":
                 break
-            if op not in ("reset", "step", "progress"):
+            if op not in ("reset", "step", "progress", "chunk", "advance"):
                 raise ValueError(op)
             value = getattr(sim, op)(data)
             channel.send({"progress": value} if op == "progress" else value)

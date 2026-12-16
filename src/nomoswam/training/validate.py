@@ -4,8 +4,9 @@ import torch
 import torch.distributed as dist
 from torch.utils.data import default_collate
 
-from nomoswam.config import PROMPT
-from nomoswam.data.samples import context, normalize, sample
+from nomoswam.config import EVAL, PROMPT
+from nomoswam.data.goals import spatial
+from nomoswam.data.samples import context, normalize, sample, video
 from nomoswam.evaluation.metrics import gate
 from nomoswam.objectives.flow import corrupt
 
@@ -28,11 +29,36 @@ def hold(action, row, doc):
     ].expand_as(action)
 
 
+def forward_diagnostics(model, row, ep, start, z, a, horizon):
+    """Offline held-out checks, not labels of task success or interventional validity."""
+    clip = row["video"]
+    replanned = video(ep, start + horizon, 1)
+    frames = torch.cat([replanned[None], clip[:, :, -1:]], dim=0)
+    targets = spatial(model.latent({"video": frames})[:, :, 0])[None]
+    now = spatial(z[:, :, 0]).to(z.dtype)
+    q = model.move(row["proprio"])
+    future = model.move(row["future_proprio"])
+    zhat, qhat = model.dynamics(now, q, a)
+    shuffled = torch.cat([a[:, :horizon].flip(1), a[:, horizon:].flip(1)], dim=1)
+    zctrl, qctrl = model.dynamics(now, q, shuffled)
+    out = {}
+    for key, pred, ctrl, still, target in (
+        ("z", zhat, zctrl, now[:, None], targets),
+        ("q", qhat, qctrl, q[:, None], future),
+    ):
+        for mode, estimate in (("forward", pred), ("hold", still), ("reversed", ctrl)):
+            diff = (estimate.float() - target.float()).abs().flatten(2).mean(-1)[0]
+            out[f"{mode}_{key}_mae_r"] = diff[0].item()
+            out[f"{mode}_{key}_mae_32"] = diff[1].item()
+    return out
+
+
 @torch.no_grad()
-def validate(model, doc, rank, world, full=False):
+def validate(model, doc, rank, world, full=False, intent=False):
     rows = []
     bench = doc["benchmark"]
     episodes = doc["validation"]
+    horizon = EVAL[bench]["replan"] if intent and model.intent is not None else None
     which = (
         list(range(len(episodes)))
         if full
@@ -45,7 +71,7 @@ def validate(model, doc, rank, world, full=False):
                 torch.cuda.manual_seed(1500 + i)
             ep = episodes[i]
             start = (ep["length"] - 33) // 2
-            row = default_collate([sample(ep, start, doc["stats"], True)])
+            row = default_collate([sample(ep, start, doc["stats"], True, horizon=horizon)])
             z = model.latent(row)
             a = model.move(row["action"])
             fn, ctx = model.field(z, row)
@@ -69,7 +95,11 @@ def validate(model, doc, rank, world, full=False):
                 .mean()
                 .item(),
             }
-            if model.kind == "none":
+            if horizon:
+                entry.update(forward_diagnostics(model, row, ep, start, z, a, horizon))
+            if intent:
+                entry["video_fm"] = mse(model.bridge(xt, tv, model.empty[None], a))
+            elif model.kind == "none":
                 entry["video_fm"] = mse(model.bridge(xt, tv, ctx, None))
             else:
                 # Bridge must respond to actions even without the task prompt.
@@ -105,8 +135,12 @@ def validate(model, doc, rank, world, full=False):
         dist.all_gather_object(parts, rows)
         rows = [r for part in parts for r in part]
     result = {k: sum(r[k] for r in rows) / len(rows) for k in ("action_fm", "action_mae", "video_fm")}
+    if horizon:
+        for key in rows[0]:
+            if key.startswith(("forward_", "hold_", "reversed_")):
+                result[key] = sum(r[key] for r in rows) / len(rows)
     result["rows"] = rows
-    if model.kind != "none":
+    if model.kind != "none" and not intent:
         result["gate"] = gate(rows)
     return result
 
@@ -123,7 +157,7 @@ def validate_checkpoint(checkpoint):
         raise ValueError("Checkpoint and validation manifest differ")
     with lease():
         net = diagnostic_model(meta, folder)
-        result = validate(net, doc, 0, 1, full=True)
+        result = validate(net, doc, 0, 1, full=True, intent=meta.get("schedule") == "intent")
     out = folder / "diagnostic.json"
     atomic(out, result)
     return {"path": str(out), "windows": len(result.pop("rows")), **result}

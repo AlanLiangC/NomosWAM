@@ -52,7 +52,11 @@ def summary(jid):
     j = store.job(jid)
     f = RUNS / "evaluations" / j["id"] / "summary.json"
     if j["state"] == "completed" and f.is_file():
-        return read(f)
+        report = read(f)
+        matched = f.parent / "matched" / "summary.json"
+        if matched.is_file():
+            report["matched"] = read(matched)
+        return report
     return compare(store.episodes(jid))
 
 
@@ -95,6 +99,7 @@ def paired_experiment(experiment, baseline, candidate, seeds, schedule=None, fee
                 )
             protocol = [cfg[k] for k in ("manifest", "protocol", "totals", "batch")]
             protocol += [j[k] for k in ("cases", "seed", "instruction", "trials")]
+            protocol.append(j.get("render_size"))
             if reference is None:
                 reference = protocol
             if protocol != reference:
@@ -190,7 +195,7 @@ def verified_curve(root, cfg, reference):
     step = 0
     total = sum(cfg["totals"])
     for p in data:
-        step = interval_end(step, cfg["steps_per_epoch"], cfg["schedule"] == "early")
+        step = interval_end(step, cfg["steps_per_epoch"], cfg["schedule"] in ("early", "intent"))
         if (
             p["step"] != step
             or p["stage"] != (1 if step <= switch["step"] else 2)
@@ -209,7 +214,17 @@ def verified_curve(root, cfg, reference):
         ):
             raise ValueError("Incomplete development curve")
         scenes = sorted(
-            (r["suite"], r["task"], r["trial"], r["scene_seed"], r["initial_hash"], r["instruction"])
+            (
+                r["suite"],
+                r["task"],
+                r["trial"],
+                r["scene_seed"],
+                r["initial_hash"],
+                r["instruction"],
+                r.get("layout_hash"),
+                r.get("observation_hash"),
+                r.get("render_size"),
+            )
             for r in rows
         )
         if reference is None:

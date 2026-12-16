@@ -1,5 +1,6 @@
 import os
 import subprocess
+import threading
 from multiprocessing import Pipe
 from pathlib import Path
 
@@ -37,12 +38,14 @@ def missing(bench, suites=None):
 
 
 class Simulator:
-    def __init__(self, bench, suites=None):
+    def __init__(self, bench, suites=None, *, gpu=None):
         exe, root = paths(bench)
         problems = missing(bench, suites)
         if problems:
             raise FileNotFoundError(f"{bench} needs scripts/setup_sim.sh: {problems}")
         env = {**os.environ, "PYTHONPATH": "", "MUJOCO_GL": "egl", "PYOPENGL_PLATFORM": "egl"}
+        if gpu is not None:
+            env.update(MUJOCO_EGL_DEVICE_ID=str(gpu), CUDA_VISIBLE_DEVICES=str(gpu))
         if bench == "libero":
             config = RUNTIME / "libero_config"
             config.mkdir(exist_ok=True, parents=True)
@@ -58,7 +61,7 @@ class Simulator:
                     "datasets": ".",
                 }.items()
             }
-            tmp = config / f"config-{os.getpid()}.yaml"
+            tmp = config / f"config-{os.getpid()}-{threading.get_ident()}.yaml"
             tmp.write_text(yaml.safe_dump(cfg))
             tmp.replace(config / "config.yaml")
         self.channel, child = Pipe()
@@ -102,6 +105,7 @@ def scene(config, suite, task, trial):
     # Non-overlapping intervals reserve 100 candidate seeds per RoboTwin scene.
     seed = config["seed"] + (10000 if dev else 0)
     return {
+        **({"render_size": config.get("render_size", p["render_size"])} if bench == "libero" else {}),
         "language": task_labels(bench).get(task),
         "suite": suite,
         "task": task,

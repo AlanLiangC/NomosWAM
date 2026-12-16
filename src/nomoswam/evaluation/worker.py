@@ -6,6 +6,8 @@ import sys
 import time
 from collections import deque
 from contextlib import closing, nullcontext
+from functools import lru_cache
+from threading import Lock
 
 import imageio_ffmpeg
 import numpy as np
@@ -29,15 +31,37 @@ def pretrained_init():
     return no_init_weights()
 
 
+# A worker owns one GPU. MuJoCo runs concurrently, but both policies
+# must share a single inference lane and must not share autocast temporaries.
+_inference = Lock()
+
+
 class Policy:
-    def __init__(self, entry, gate=False):
+    def __init__(self, entry, gate=False, *, device="cuda:0"):
+        meta, folder = entry
+        self.stats, self.bench = meta["stats"], meta["benchmark"]
+        self.semantic = meta["variant"] == "Semantic"
+        self.device = torch.device(device)
+        if self.semantic:
+            from nomoswam.semantic.model import Policy as JointPolicy
+
+            self.scorer = None
+            weights = torch.load(folder / "policy.pt", map_location="cpu", weights_only=True)
+            if "effect_policy" in meta:
+                from nomoswam.semantic.effect import EffectPolicy
+
+                self.net = EffectPolicy(**meta["effect_policy"])
+            else:
+                self.net = JointPolicy(centered="language.center" in weights)
+            self.net.load_state_dict(weights)
+            self.net.to(self.device, memory_format=torch.channels_last).eval()
+            return
+
         from nomoswam.models.bridge import merge
         from nomoswam.models.nomos import create
 
-        meta, folder = entry
-        self.stats, self.bench = meta["stats"], meta["benchmark"]
         with pretrained_init():
-            net = create(self.bench, meta["variant"], "cuda:0", inference=True)
+            net = create(self.bench, meta["variant"], str(self.device), inference=True)
         net.restore(torch.load(folder / "policy.pt", map_location="cpu", weights_only=True, mmap=True))
         self.scorer = net.eval() if gate else None
         if not gate:
@@ -46,6 +70,31 @@ class Policy:
 
     @torch.inference_mode()
     def __call__(self, image, state, ctx, seed):
+        if self.semantic:
+            from nomoswam.semantic.feedback import commands
+            from nomoswam.semantic.frames import HORIZON
+            from nomoswam.semantic.model import sentence
+
+            if not np.isfinite(state).all():
+                raise FloatingPointError("Non-finite proprioception")
+            with _inference:
+                p = normalize(state, self.stats["state"], "libero")
+                rgb = torch.as_tensor(np.stack(np.split(image, 2, axis=1)), device=self.device)[None]
+                noise = torch.randn(
+                    (1, HORIZON, 7),
+                    generator=torch.Generator(self.device).manual_seed(seed),
+                    device=self.device,
+                )
+                text = sentence(ctx).to(self.device)[None]
+                with torch.autocast(
+                    "cuda", dtype=torch.bfloat16, enabled=self.device.type == "cuda", cache_enabled=False
+                ):
+                    out = self.net(rgb, torch.as_tensor(p, device=self.device)[None], text, noise)[0]
+                action = commands(out.float().cpu().numpy(), self.stats)
+                if not np.isfinite(action).all():
+                    raise FloatingPointError("Non-finite semantic policy action")
+                return action
+
         x = torch.from_numpy(image).permute(2, 0, 1).float() / 127.5 - 1
         p = normalize(state, self.stats["state"], self.bench)
         out = self.net.infer_action(
@@ -136,7 +185,45 @@ def check_terminal_pair(sim, c, ep, states, actions, frames, ctx, policy, folder
     write_video(folder / "semantic.mp4", np.stack(real), np.stack(control))
 
 
-def rollout(j, idx, c, sim, policy, text, rank, ref):
+def checked_reset(sim, cfg, expected):
+    """Retry a nondeterministic reset before inference, never reroll an outcome."""
+    # Even one 8-bit channel at a single wrist pixel can vary across EGL renders.
+    # Require an exact match, allowing extra renders only for observation-only drift.
+    for attempt in range(32):
+        obs = sim.request("reset", dict(cfg, rebuild=True) if attempt else cfg)
+        if "render_size" in cfg and (
+            obs["render_size"] != cfg["render_size"]
+            or obs["instruction"] != cfg["language"]
+            or obs["scene_seed"] != cfg["scene_seed"]
+        ):
+            raise ValueError("Unexpected LIBERO camera, language or seed")
+        digest = initial(obs)
+        identity = {
+            "initial_hash": digest,
+            "scene_seed": obs["scene_seed"],
+            "instruction": obs["instruction"],
+        }
+        if "render_size" in cfg:
+            identity.update({k: obs[k] for k in ("render_size", "layout_hash", "observation_hash")})
+        if expected is None or all(expected[k] == v for k, v in identity.items()):
+            return obs, identity, attempt
+        if "render_size" not in cfg:
+            break
+        different = [k for k, v in identity.items() if v != expected[k]]
+        print(
+            "Initial mismatch",
+            cfg["task"],
+            cfg["trial"],
+            different,
+            attempt + 1,
+            flush=True,
+        )
+        if attempt >= 2 and different != ["observation_hash"]:
+            break
+    raise ValueError("Could not reproduce requested initial state")
+
+
+def rollout(j, idx, c, sim, policy, text, rank, ref, *, preview=True):
     bench = policy.bench
     jid = j["id"]
     eid = f"{jid}-{idx:05d}"
@@ -144,11 +231,12 @@ def rollout(j, idx, c, sim, policy, text, rank, ref):
     base = RUNS / "evaluations" / jid
     folder = base / eid
     folder.mkdir(exist_ok=True, parents=True)
-    if rank == 0:
+    if rank == 0 and preview:
         store.update(jid, current=f"{c['suite']} · {c['task']} · {c['trial'] + 1} · {arm}")
     if ref:
         c = {**c, "fixed_prompt": ref["instruction"], "scene_seed": ref["scene_seed"]}
-    obs = sim.request("reset", c)
+    started = time.monotonic()
+    obs, identity, retries = checked_reset(sim, c, ref)
     ep = {
         "id": eid,
         "job": jid,
@@ -156,59 +244,69 @@ def rollout(j, idx, c, sim, policy, text, rank, ref):
         "suite": c["suite"],
         "task": c["task"],
         "trial": c["trial"],
-        "scene_seed": obs["scene_seed"],
-        "instruction": obs["instruction"],
-        "initial_hash": initial(obs),
+        **identity,
+        "reset_retries": retries,
         "limit": int(obs["limit"]),
         "fps": BENCH[bench]["fps"],
+        "reset_s": time.monotonic() - started,
     }
-    if ref and any(ep[k] != ref[k] for k in ("instruction", "scene_seed", "initial_hash")):
-        raise ValueError("Could not reproduce paired initial state or instruction")
     ctx = text(bench, ep["instruction"])
-    actions, states, latency = [], [], []
-    terminal = deque(maxlen=33)
-    height, width = BENCH[bench]["size"]
-    video = imageio_ffmpeg.write_frames(
-        str(folder / "video.mp4"),
-        (width, height),
-        fps=ep["fps"],
-        codec="libx264",
-        quality=7,
-        macro_block_size=1,
-        ffmpeg_log_level="error",
-        output_params=["-threads", "2", "-movflags", "+faststart"],
-    )
-    video.send(None)
-    last = 0
-    try:
-        for step in range(ep["limit"]):
-            image = compose(obs["images"], bench)
-            if policy.scorer is not None:
-                terminal.append(image)
-            video.send(np.ascontiguousarray(image))
-            if time.monotonic() - last > 0.12 or step == 0:
-                publish(base, rank, arm, image, {**ep, "step": step, "latency": latency[-1:]})
-                last = time.monotonic()
-            off = step % EVAL[bench]["replan"]
-            if not off:
-                if store.job(jid)["state"] != "running":
-                    raise InterruptedError("Cancelled")
-                start = time.perf_counter()
-                chunk = policy(image, obs["state"], ctx, ep["scene_seed"] + step)
-                latency.append(round(1000 * (time.perf_counter() - start), 3))
-            a = chunk[off]
-            states.append(obs["state"].tolist())
-            actions.append(a.tolist())
-            obs = sim.request("step", a)
-            if obs["done"]:
-                break
-        video.send(compose(obs["images"], bench))
-    finally:
-        video.close()
-    states.append(obs["state"].tolist())
+    trace_extra = {}
+    if policy.semantic:
+        from .fast_libero import execute
+
+        def show(image, progress):
+            publish(base, rank, arm, image, progress)
+
+        obs, states, actions, latency, video_steps = execute(
+            sim, policy, ctx, obs, ep, folder, j["video_stride"], show if preview else None
+        )
+        trace_extra = {"video_steps": video_steps, "render_size": ep["render_size"]}
+    else:
+        actions, states, latency = [], [], []
+        terminal = deque(maxlen=33)
+        height, width = BENCH[bench]["size"]
+        video = imageio_ffmpeg.write_frames(
+            str(folder / "video.mp4"),
+            (width, height),
+            fps=ep["fps"],
+            codec="libx264",
+            quality=7,
+            macro_block_size=1,
+            ffmpeg_log_level="error",
+            output_params=["-threads", "2", "-movflags", "+faststart"],
+        )
+        video.send(None)
+        last = 0
+        try:
+            for step in range(ep["limit"]):
+                image = compose(obs["images"], bench)
+                if policy.scorer is not None:
+                    terminal.append(image)
+                video.send(np.ascontiguousarray(image))
+                if time.monotonic() - last > 0.12 or step == 0:
+                    publish(base, rank, arm, image, {**ep, "step": step, "latency": latency[-1:]})
+                    last = time.monotonic()
+                off = step % EVAL[bench]["replan"]
+                if not off:
+                    if store.job(jid)["state"] != "running":
+                        raise InterruptedError("Cancelled")
+                    start = time.perf_counter()
+                    chunk = policy(image, obs["state"], ctx, ep["scene_seed"] + step)
+                    latency.append(round(1000 * (time.perf_counter() - start), 3))
+                a = chunk[off]
+                states.append(obs["state"].tolist())
+                actions.append(a.tolist())
+                obs = sim.request("step", a)
+                if obs["done"]:
+                    break
+            video.send(compose(obs["images"], bench))
+        finally:
+            video.close()
+        states.append(obs["state"].tolist())
     atomic(
         folder / "trace.json",
-        {"states": states, "actions": actions, "latency": latency, "fps": ep["fps"]},
+        {"states": states, "actions": actions, "latency": latency, "fps": ep["fps"], **trace_extra},
     )
     rough = float(np.abs(np.diff(actions, n=2, axis=0)).mean()) if len(actions) > 2 else None
     if obs["success"]:
@@ -226,6 +324,7 @@ def rollout(j, idx, c, sim, policy, text, rank, ref):
         latency=latency,
         roughness=rough,
         final_state=states[-1],
+        elapsed_s=time.monotonic() - started,
         completed=time.time(),
     )
     store.record(jid, idx, ep)
@@ -238,29 +337,45 @@ def main(jid, rank, world):
     reg = store.models()
     n = len(j["checkpoints"])
     completed = {r["id"]: r for r in store.episodes(jid)}
-    text = Text()
-    with closing(Simulator(j["benchmark"], [s for s, t in j["cases"]])) as sim:
+    if j["benchmark"] == "libero" and any(
+        not r.get("layout_hash") or not r.get("observation_hash") for r in completed.values()
+    ):
+        raise ValueError("Legacy scenes cannot be resumed safely. Start a new evaluation.")
 
-        def needs_gate(meta):
-            return (
-                j["auto"]
-                and j["preset"] == "dev"
-                and meta["stage"] == 1
-                and meta.get("semantic_gate")
-                and meta["validation"].get("gate", {}).get("passed")
-            )
+    def needs_gate(meta):
+        return (
+            j["auto"]
+            and j["preset"] == "dev"
+            and meta["stage"] == 1
+            and meta.get("semantic_gate")
+            and meta["validation"].get("gate", {}).get("passed")
+        )
 
-        policies = [Policy(reg[x], needs_gate(reg[x][0])) for x in j["checkpoints"]]
-        for i in range(rank, len(j["cases"]) * j["trials"], world):
-            suite, task = j["cases"][i // j["trials"]]
-            c = scene(j, suite, task, i % j["trials"])
-            ref = None
-            for side, policy in enumerate(policies):
-                idx = i * n + side
-                row = completed.get(f"{jid}-{idx:05d}")
-                if row is None:
-                    row = rollout(j, idx, c, sim, policy, text, rank, ref)
-                ref = row
+    policies = [Policy(reg[x], needs_gate(reg[x][0])) for x in j["checkpoints"]]
+    semantic = all(p.semantic for p in policies)
+    text = lru_cache(maxsize=64)(Text()) if semantic else Text()
+
+    def evaluate(sim, i, preview):
+        suite, task = j["cases"][i // j["trials"]]
+        c = scene(j, suite, task, i % j["trials"])
+        ref = None
+        for side, policy in enumerate(policies):
+            idx = i * n + side
+            row = completed.get(f"{jid}-{idx:05d}")
+            if row is None:
+                row = rollout(j, idx, c, sim, policy, text, rank, ref, preview=preview)
+            elif row.get("render_size", 256) != j.get("render_size", 256):
+                raise ValueError("Cannot resume across camera protocols")
+            ref = row
+
+    if semantic:
+        from .fast_libero import parallel
+
+        parallel(j, rank, world, completed, policies, text, evaluate, initial)
+    else:
+        with closing(Simulator(j["benchmark"], [s for s, t in j["cases"]])) as sim:
+            for i in range(rank, len(j["cases"]) * j["trials"], world):
+                evaluate(sim, i, True)
 
 
 if __name__ == "__main__":

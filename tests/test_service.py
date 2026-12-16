@@ -157,3 +157,41 @@ def test_read_only_probe_and_curve(client, tmp_path):
     )
     result = client.get("/api/experiments/one/efficiency").json()
     assert result["targets"] == {"30": 3, "50": 3, "70": None}
+
+
+def test_concurrent_episode_commits_are_idempotent(client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    job = store.submit(["one"], selected=["libero_spatial/0"], trials=32)
+    jid = job["id"]
+    assert store.claim(jid)
+
+    def write(i):
+        store.record(jid, i, {"id": f"{jid}-{i:05d}", "trial": i})
+
+    with ThreadPoolExecutor(16) as workers:
+        list(workers.map(write, list(range(32)) * 2))
+    assert store.job(jid)["done"] == 32
+    assert sorted(r["trial"] for r in store.episodes(jid)) == list(range(32))
+
+
+def test_busy_commit_retries_only_transient_sqlite_errors(client, monkeypatch):
+    import sqlite3
+
+    jid = store.submit(["one"], selected=["libero_spatial/0"])["id"]
+    original = store.db
+    codes = [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED]
+
+    def flaky():
+        if codes:
+            exc = sqlite3.OperationalError("test")
+            exc.sqlite_errorcode = codes.pop()
+            raise exc
+        return original()
+
+    monkeypatch.setattr(store, "db", flaky)
+    store.record(jid, 0, {"id": jid + "-00000"})
+    assert store.job(jid)["done"] == 1
+    codes.append(sqlite3.SQLITE_CORRUPT)
+    with pytest.raises(sqlite3.OperationalError):
+        store.record(jid, 0, {"id": jid + "-00000"})

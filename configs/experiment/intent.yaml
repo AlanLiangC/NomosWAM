@@ -1,0 +1,16 @@
+common:
+  version: intent-v1
+  validation: language-and-video-v1
+  stage_switch: fixed
+  annotation_percent: 100
+  cache: wan22-indexed-v1
+E1:
+  bridge: cross
+  prior: base
+  objective: supervised
+  features: wan22-first-pool2
+  routes: [0.5, 0.25, 0.25]
+  far: uniform-after-32
+  dynamics: ordered-prefix-v1
+  forward_weight: 1.0
+  proprio_weight: 1.0

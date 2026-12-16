@@ -98,7 +98,17 @@ def run_block(block, recompute, *args):
 
 
 def video_flow(
-    core, z, t, text, *, actions=None, project=None, keep=None, mot_action=None, recompute=False
+    core,
+    z,
+    t,
+    text,
+    *,
+    actions=None,
+    project=None,
+    keep=None,
+    mot_action=None,
+    recompute=False,
+    keep_blocks=0,
 ):
     v = core.video_expert
     valid = torch.ones(text.shape[:2], device=z.device, dtype=torch.bool)
@@ -136,8 +146,8 @@ def video_flow(
     else:
         if actions is not None:
             ctx, mask = conditioned_context(ctx, mask, actions, project, f, per, keep)
-        for block in v.blocks:
-            x = run_block(block, recompute, x, ctx, mod, freqs, mask, att)
+        for i, block in enumerate(v.blocks):
+            x = run_block(block, recompute and i >= keep_blocks, x, ctx, mod, freqs, mask, att)
     return v.post(x, emb, f, h, w)[:, :, 1:]
 
 

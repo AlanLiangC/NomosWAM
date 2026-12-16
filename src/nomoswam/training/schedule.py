@@ -1,6 +1,6 @@
 """One global step index and one set of development windows across stage changes."""
 
-from nomoswam.config import MODEL, TRAIN, read
+from nomoswam.config import MODEL, VARIANTS, read
 
 
 def interval_end(step, per, early):
@@ -22,7 +22,7 @@ def offset(run, cfg):
 
 def counts(cfg, step, switch, calibration=0):
     """Example forwards for optimization, independent of microbatching and recomputation."""
-    opt = TRAIN["variants"][cfg["variant"]]
+    opt = VARIANTS[cfg["variant"]]
     first = min(step, switch)
     second = step - first
     mix = (

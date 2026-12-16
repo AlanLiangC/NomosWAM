@@ -4,7 +4,7 @@ export type Suite = {
   tasks: string[]
   labels: Record<string, string>
   missing: string[]
-  protocol: { full_trials: number }
+  protocol: { full_trials: number; render_size?: number; full_video_stride?: number }
   fps: number
 }
 export type Catalog = { benchmarks: Record<Bench, Suite>; gpu_count: number; dev_trials: number }
@@ -22,6 +22,7 @@ export type Model = {
   created: number
 }
 export type Episode = {
+  published?: number
   id: string
   job: string
   arm: string
@@ -39,6 +40,9 @@ export type Episode = {
   roughness: number
 }
 export type Job = {
+  render_size?: number
+  video_stride?: number
+  rate?: number
   id: string
   benchmark: Bench
   checkpoints: string[]
@@ -56,6 +60,8 @@ export type Job = {
   live?: Record<string, Episode>
 }
 export type Pair = {
+  A?: number
+  B?: number
   count: number
   gain: number | null
   ci: (number | null)[]
@@ -63,8 +69,18 @@ export type Pair = {
   meets_targets?: boolean
 }
 export type Report = {
+  matched?: {
+    matched_scenes: number
+    excluded_scenes: number
+    all_destinations: number
+    triples: number
+    mean_path_distance_threshold_m?: number
+    distinct_successful_paths: number
+    two_successes: number
+    pairs: number
+  }
   paired: Pair
-  models: Record<string, { success: number; ci: number[]; p95: number; p50: number; roughness?: number }>
+  models: Record<string, { success: number; ci: number[]; p95: number; p50: number; roughness?: number; matched?: Report['matched'] }>
   tasks: { arm: string; suite: string; task: string; success: number; n: number }[]
   suites: Record<string, Pair>
   gpu_hours?: number
@@ -78,7 +94,28 @@ export type Metric = {
   grad_norm: number
   peak_gb: number
   samples_s: number
-  action_fm: number
+  action_fm?: number
+  action_loss?: number
+  direction_loss?: number
+  semantic_weight?: number
+  world_loss?: number
+  value_loss?: number
+  endpoint_loss?: number
+  achieved_fm?: number
+  reached_fraction?: number
+  reassigned_fraction?: number
+  semantic_eligible?: number
+  eligible_tasks?: number
+  candidates?: number
+  corrected_tasks?: number
+  mixed_tasks?: number
+  reference_score?: number
+  candidate_score?: number
+  sufficient_fraction?: number
+  partial_fraction?: number
+  sim_success?: number
+  sim_failure?: number
+  eta_s?: number
   video_fm?: number
   bridge_grad?: number
   head_cosine?: number
@@ -104,7 +141,8 @@ export type Run = {
   cache?: boolean
   semantic_gate?: boolean
   semantic_check?: { step: number; rate: number | null; passed: boolean; n: number; tasks: number }
-  status?: { state: string }
+  tolerance?: number
+  status?: { state: string; job?: string }
   benchmark: Bench
   seed: number
   variant: string
@@ -142,7 +180,7 @@ export const status: Record<string, string> = {
   interrupted: '已中断',
   window: '评测窗口',
 }
-export const pct = (x?: number | null) => (x == null ? '—' : (100 * x).toFixed(1) + '%')
+export const pct = (x?: number | null) => (x == null ? '—' : (100 * x).toFixed(2).replace(/0$/, '') + '%')
 export const num = (x?: number | null, n = 2) => (x == null ? '—' : x.toFixed(n))
 export const time = (x: number) =>
   new Date(x * 1000).toLocaleString('zh-CN', {

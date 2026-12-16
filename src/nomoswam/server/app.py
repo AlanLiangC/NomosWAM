@@ -77,7 +77,10 @@ def snapshot():
     for j in jobs:
         if j["state"] == "running":
             folder = RUNS / "evaluations" / j["id"]
-            j["live"] = {x.stem: read(x) for x in folder.glob("*-?.json")}
+            j["rate"] = store.recent_rate(j["id"])
+            j["live"] = {
+                x.stem: dict(read(x), published=x.stat().st_mtime) for x in folder.glob("*-?.json")
+            }
     return {"jobs": jobs, "runs": reports.runs(), "active": owner, "models": models()}
 
 

@@ -2,6 +2,7 @@
 # Keep robosuite, SAPIEN and their CUDA requirements out of the training process.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/storage_env.sh
 base="${NOMOS_RUNTIME:-$PWD/.runtime}"
 target="${1:-all}"
 case "$target" in all|libero|robotwin) ;; *) echo 'Usage: scripts/setup_sim.sh [all|libero|robotwin]' >&2; exit 2;; esac
@@ -16,6 +17,10 @@ if [[ "$target" != robotwin ]]; then
     prepare_env "$envdir" scripts/libero.requirements.txt
     uv pip install --python "$envdir/bin/python" --no-deps hf-libero==0.1.6
     path="$envdir/lib/python3.11/site-packages"
+    # robosuite 1.4 hardcodes /tmp/robosuite.log even when TMPDIR is set.
+    if [[ ! -e "$path/robosuite/macros_private.py" ]]; then
+        cp scripts/robosuite_macros_private.py "$path/robosuite/macros_private.py"
+    fi
     python scripts/libero_assets.py "$path/libero/libero/assets"
     if [[ ! -e "$base/sim/LIBERO" ]]; then ln -s "$path" "$base/sim/LIBERO"; fi
 fi

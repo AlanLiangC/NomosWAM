@@ -105,7 +105,7 @@ export function Viewer({
   const vids = useRef<(HTMLVideoElement | null)[]>([])
   const live = job.state === 'running' && !selected
   const active = live
-    ? Object.values(job.live || {}).sort((a, b) => b.id.localeCompare(a.id))[0]
+    ? Object.values(job.live || {}).sort((a, b) => (b.published || 0) - (a.published || 0))[0]
     : undefined
   const ref = selected || active || rows[0]
   const suite = ref?.suite || job.cases[0][0],
@@ -179,12 +179,15 @@ export function Viewer({
             <small>
               {task}　/　回合 {(ref?.trial || 0) + 1}　/　种子 {ref?.scene_seed ?? job.seed}
             </small>
+            {job.render_size && (
+              <small>渲染 {job.render_size}² · 控制 {fps} Hz · 回放 {fps / (job.video_stride || 1)} 帧/秒</small>
+            )}
           </div>
           <h3>{ref?.instruction || info.labels[task] || task}</h3>
         </div>
         <div className="count">
           <div className="row">
-            <small>评测进度</small>
+            <small>{job.rate ? job.rate + ' 回合/秒' : '评测进度'}</small>
             <b>
               {job.done} / {job.total}
             </b>
@@ -271,7 +274,7 @@ export function Viewer({
               </div>
               <div className="playerstats">
                 {[
-                  ['任务成功率', pct(stat?.success)],
+                  [job.state === 'completed' ? '任务成功率' : '已测任务成功率', pct(stat?.success)],
                   ['P50 延迟', stat?.p50 ? num(stat.p50, 0) + ' ms' : '—'],
                   ['P95 延迟', stat?.p95 ? num(stat.p95, 0) + ' ms' : '—'],
                 ].map(([k, v]) => (
@@ -303,7 +306,7 @@ export function Viewer({
           </button>
           <button
             className="icon"
-            aria-label="下一步"
+            aria-label="下一个控制步" title="前进一个控制步，视频按录制帧率更新"
             onClick={() => {
               setPlay(false)
               seek(Math.min(duration, clock + 1 / fps))

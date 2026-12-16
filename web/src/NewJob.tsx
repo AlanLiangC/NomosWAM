@@ -232,6 +232,7 @@ export function NewJob({
         <div className="row">
           <span>
             共 <b>{total}</b> 回合 · 训练优先
+            {lib && cfg.protocol.render_size && ' · 渲染 ' + cfg.protocol.render_size + '²'}
           </span>
           <button className="primary" disabled={!a || (dual && !b) || busy || blocked}>
             加入队列 <ArrowRight size={16} />

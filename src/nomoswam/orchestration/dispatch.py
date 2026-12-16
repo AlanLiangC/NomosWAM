@@ -7,7 +7,7 @@ import sys
 import time
 import traceback
 
-from nomoswam.config import RUNS, atomic, read
+from nomoswam.config import EVAL, RUNS, atomic, read
 from nomoswam.evaluation.client import missing
 from nomoswam.evaluation.metrics import compare
 
@@ -66,8 +66,21 @@ def run(jid, stop=None):
         if not cards:
             raise RuntimeError("未找到可用的 CUDA 设备")
         world = min(len(cards), len(job["cases"]) * job["trials"])
+        models = store.models()
+        fast = all(models[c][0].get("variant") == "Semantic" for c in job["checkpoints"])
+        if fast:
+            from nomoswam.semantic.frames import check_protocol
+
+            check_protocol()
         for rank in range(world):
             env = {**os.environ, "CUDA_VISIBLE_DEVICES": cards[rank], "OMP_NUM_THREADS": "4"}
+            if fast:
+                env.update(
+                    OMP_NUM_THREADS="1",
+                    OPENBLAS_NUM_THREADS="1",
+                    MKL_NUM_THREADS="1",
+                    NUMEXPR_NUM_THREADS="1",
+                )
             if cards[rank].isdigit():
                 env["MUJOCO_EGL_DEVICE_ID"] = cards[rank]
             log = path / f"worker-{rank}.log"
@@ -103,9 +116,50 @@ def run(jid, stop=None):
         current = store.job(jid)
         if current["done"] != current["total"]:
             raise RuntimeError("Incomplete simulation output")
-        report = compare(store.episodes(jid))
+        rows = store.episodes(jid)
+        report = compare(rows)
+        if job["benchmark"] == "libero":
+            if any(row.get("render_size", 256) != job["render_size"] for row in rows):
+                raise RuntimeError("Mixed LIBERO camera resolutions")
+            report.update(render_size=job["render_size"], video_stride=job["video_stride"])
+        if len(job["checkpoints"]) == 2 and report["paired"]["count"] * 2 != current["total"]:
+            raise RuntimeError("Incomplete A/B pairs")
+        if fast:
+            report["envs_per_gpu"] = EVAL["libero"]["envs_per_gpu"]
+            if job["preset"] == "full" and len(job["checkpoints"]) == 2:
+                from nomoswam.semantic.paired import SCENES, summary
+
+                reference = None
+                for arm in "AB":
+                    folder = path / "matched" / arm
+                    groups = [read(folder / f"scene-{i}.json") for i in range(SCENES)]
+                    keys = [
+                        (
+                            r["task"],
+                            r["hash"],
+                            r["noise"],
+                            r["seed"],
+                            r["render_size"],
+                            r["layout_hash"],
+                            r["observation_hash"],
+                        )
+                        for g in groups
+                        for r in g
+                    ]
+                    if len(set(keys)) != SCENES * 6 or (reference is not None and keys != reference):
+                        raise RuntimeError("Mismatched A/B diagnostic scenes")
+                    reference = keys
+                    report["models"][arm]["matched"] = summary(groups)
+        report["last_attempt_s"] = time.monotonic() - started
+        report["physics_steps"] = sum(row["steps"] for row in rows)
         report["gpu_hours"] = record_cost(path, world, started)
         accounted = True
+        report["wall_s"] = sum(
+            float(cost) * 3600 / int(devices)
+            for _, devices, cost in (
+                line.split() for line in (path / "compute.tsv").read_text().splitlines()
+            )
+        )
         atomic(path / "summary.json", report)
         store.finish(jid, "completed")
     except Exception as e:  # noqa: BLE001 - preserve worker failures for the job ledger

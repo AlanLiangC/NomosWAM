@@ -5,7 +5,7 @@ from contextlib import closing
 
 import numpy as np
 
-from nomoswam.config import BENCH
+from nomoswam.config import BENCH, EVAL
 from nomoswam.data.manifest import tasks
 from nomoswam.evaluation.client import Simulator, scene
 
@@ -31,13 +31,35 @@ def check(bench, all_tasks, suites):
                     [i.shape for i in obs["images"]],
                     flush=True,
                 )
-                result = sim.request("step", [0.0] * 6 + [-1.0] if bench == "libero" else obs["state"])
+                if bench == "libero":
+                    config = EVAL[bench]
+                    if obs["render_size"] != config["render_size"]:
+                        raise ValueError("Unexpected camera size")
+                    actions = [[0.0] * 6 + [-1.0]] * config["replan"]
+                    reference = []
+                    for action in actions:
+                        result = sim.request("step", action)
+                        reference.append(result["state"])
+                        if result["done"]:
+                            break
+                else:
+                    result = sim.request("step", obs["state"])
                 assert np.isfinite(result["state"]).all()
                 rep = sim.request(
                     "reset", {**c, "scene_seed": obs["scene_seed"], "fixed_prompt": obs["instruction"]}
                 )
                 np.testing.assert_allclose(obs["scene_state"], rep["scene_state"], atol=1e-5)
                 np.testing.assert_allclose(obs["state"], rep["state"], atol=1e-5)
+                if bench == "libero":
+                    for key in ("layout_hash", "observation_hash"):
+                        if obs[key] != rep[key]:
+                            raise ValueError(f"Reset drift in {task} {key}")
+                    fast = sim.request(
+                        "advance", {"actions": actions, "stride": config["full_video_stride"]}
+                    )
+                    np.testing.assert_array_equal(fast["states"], reference)
+                    np.testing.assert_array_equal(fast["images"], result["images"])
+                    assert fast["success"] == result["success"] and fast["executed"] == len(reference)
 
 
 if __name__ == "__main__":

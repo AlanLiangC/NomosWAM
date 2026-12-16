@@ -1,0 +1,20 @@
+name: effect-r1
+tasks: [libero_spatial/2, libero_spatial/9, libero_object/1, libero_object/6, libero_goal/1, libero_goal/3, libero_goal/4, libero_goal/5, libero_10/3, libero_10/7]
+seeds: [42, 73]
+episodes_per_task: 24
+trials: 6
+scene_start: 3550000000
+batch: 32
+steps: 3200
+warmup: 160
+lr: 0.0003
+vision_lr: 0.00003
+ema: 0.99
+proprio: 4.0
+tolerance: 0.025
+candidates: 2
+arms:
+  velocity-control: {endpoint: false, semantic: 0.0}
+  velocity-effect: {endpoint: false, semantic: 0.05}
+  endpoint-control: {endpoint: true, semantic: 0.0}
+  endpoint-effect: {endpoint: true, semantic: 0.05}

@@ -1,0 +1,153 @@
+"""LIBERO decision chunks with complete control traces and timed video samples."""
+
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from fractions import Fraction
+from queue import Empty, Queue
+from threading import Event
+from time import monotonic
+
+import av
+import numpy as np
+import torch
+
+from nomoswam.config import BENCH, EVAL
+from nomoswam.data.samples import compose
+from nomoswam.evaluation.client import Simulator
+from nomoswam.semantic.frames import HORIZON
+
+
+class Recorder:
+    """Each video timestamp is the actual simulator tick, including early success."""
+
+    def __init__(self, folder, fps, stride):
+        self.video = av.open(str(folder / "video.mp4"), "w", options={"movflags": "+faststart"})
+        self.stream = self.video.add_stream("libx264", rate=Fraction(fps, stride))
+        self.stream.height, self.stream.width = BENCH["libero"]["size"]
+        self.stream.pix_fmt = "yuv420p"
+        self.stream.thread_count = 1
+        self.stream.options = {"preset": "veryfast", "crf": "17", "bf": "0"}
+        self.tick = Fraction(1, fps)
+        self.stream.codec_context.time_base = self.tick
+        self.steps = []
+
+    def write(self, image, step):
+        frame = av.VideoFrame.from_ndarray(image, format="rgb24")
+        frame.pts = step
+        frame.time_base = self.tick
+        self.steps.append(step)
+        for pkt in self.stream.encode(frame):
+            self.video.mux(pkt)
+
+    def close(self):
+        try:
+            for pkt in self.stream.encode():
+                self.video.mux(pkt)
+        finally:
+            self.video.close()
+
+
+def execute(sim, policy, ctx, obs, ep, folder, stride, preview):
+    """Run every action and retain every proprioceptive sample. Thin video only."""
+    if EVAL["libero"]["replan"] != HORIZON or stride < 1 or HORIZON % stride:
+        raise ValueError("Camera recording interval must divide the policy horizon")
+    actions, states, latency = [], [obs["state"].tolist()], []
+    last = 0
+    with closing(Recorder(folder, ep["fps"], stride)) as video:
+        image = compose(obs["images"], "libero")
+        video.write(image, 0)
+        while len(actions) < ep["limit"]:
+            step = len(actions)
+            if preview and (step == 0 or monotonic() - last >= 0.25):
+                preview(image, {**ep, "step": step, "latency": latency[-1:]})
+                last = monotonic()
+            start = monotonic()
+            chunk = policy(image, obs["state"], ctx, ep["scene_seed"] + step)
+            latency.append(round(1000 * (monotonic() - start), 3))
+            if chunk.shape != (HORIZON, 7) or not np.isfinite(chunk).all():
+                raise ValueError("Invalid action chunk")
+            command = chunk[: ep["limit"] - step]
+            obs = sim.request("advance", {"actions": command, "stride": stride})
+            n = obs["executed"]
+            if (
+                not 0 < n <= len(command)
+                or (n < len(command) and not obs["done"])
+                or obs["states"].shape != (n, 8)
+                or len(obs["frames"]) != (n + stride - 1) // stride
+                or not np.isfinite(obs["states"]).all()
+            ):
+                raise ValueError("Simulator returned a malformed trace")
+            actions.extend(command[:n].tolist())
+            states.extend(obs["states"].tolist())
+            for offset, frames in enumerate(obs["frames"], 1):
+                image = compose(frames, "libero")
+                video.write(image, step + min(offset * stride, n))
+            if obs["done"]:
+                break
+    ep["video_stride"] = stride
+    return obs, states, actions, latency, video.steps
+
+
+def assignments(job, rank, world, completed):
+    """Keep A/B on the same lane. Group trials for simulator reuse, long tasks first."""
+    n = len(job["checkpoints"])
+    pending = defaultdict(list)
+    for i in range(rank, len(job["cases"]) * job["trials"], world):
+        if any(f"{job['id']}-{i * n + side:05d}" not in completed for side in range(n)):
+            pending[i // job["trials"]].append(i)
+    order = sorted(pending, key=lambda case: job["cases"][case][0] != "libero_10")
+    return [pending[k] for k in order]
+
+
+def parallel(job, rank, world, completed, policies, text, evaluate, initial):
+    """One policy copy per GPU, multiple independent MuJoCo processes feeding it."""
+    from nomoswam.semantic.paired import run_checks
+
+    groups = assignments(job, rank, world, completed)
+    checks = job["preset"] == "full" and (job["auto"] or len(policies) == 2)
+    if not groups and not checks:
+        return
+    lanes = min(EVAL["libero"]["envs_per_gpu"], max(1, sum(map(len, groups))))
+    if len(groups) < lanes:
+        # A web request can select just one task with many trials.
+        groups = [[i] for group in groups for i in group]
+    work = Queue()
+    for group in groups:
+        work.put(group)
+    if checks:
+        for arm in range(len(policies)):
+            work.put(arm)
+    failed = Event()
+    torch.cuda.synchronize()
+
+    def lane(number):
+        try:
+            with closing(Simulator("libero")) as sim:
+                while not failed.is_set():
+                    try:
+                        item = work.get_nowait()
+                    except Empty:
+                        break
+                    if isinstance(item, int):
+                        run_checks(
+                            job,
+                            rank,
+                            world,
+                            sim,
+                            policies[item],
+                            text,
+                            initial,
+                            arm="AB"[item] if len(policies) == 2 else None,
+                        )
+                    else:
+                        for i in item:
+                            if failed.is_set():
+                                break
+                            evaluate(sim, i, number == 0)
+        except BaseException:
+            failed.set()
+            raise
+
+    with ThreadPoolExecutor(lanes) as pool:
+        list(pool.map(lane, range(lanes)))

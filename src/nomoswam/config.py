@@ -32,6 +32,8 @@ BENCH = config("data/benchmarks")
 TRAIN = config("experiment/default")
 MODEL = config("model/wan")
 EVAL = config("evaluation/protocol")
+INTENT = config("experiment/intent")
+VARIANTS = {**TRAIN["variants"], "E1": INTENT["E1"]}
 RT = VENDOR / "third_party/RoboTwin"
 
 

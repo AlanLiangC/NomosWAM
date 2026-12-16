@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { FlaskConical, RefreshCw } from 'lucide-react'
-import { api, num, pct, Run, suiteName, title } from './types'
+import { api, num, pct, Report, Run, suiteName, title } from './types'
 import { Chart } from './Viewer'
 
 type Axis = 'gpu_hours' | 'total_gpu_hours' | 'step' | 'windows'
@@ -480,18 +480,88 @@ function Probes({ semantic }: { semantic: boolean }) {
   )
 }
 
-export function Research({ runs }: { runs: Run[] }) {
-  const [page, jump] = useState(0)
+function Alignment({ run }: { run: Run }) {
+  const [report, setReport] = useState<Report>()
+  const [error, fail] = useState('')
+  const [candidate, change] = useState(790)
+  const job = run.status?.state === 'completed' ? run.status.job : undefined
+  useEffect(() => {
+    let active = true
+    setReport(undefined)
+    fail('')
+    if (job) {
+      api<Report>('comparisons/' + job)
+        .then((r) => { if (active) setReport(r) })
+        .catch((e) => { if (active) fail(String(e)) })
+    }
+    return () => { active = false }
+  }, [job])
+  const tolerance = run.tolerance!
+  const threshold = 0.8 - tolerance
+  const loss = Math.max(0, threshold - candidate / 1000)
+  const check = report?.matched
+  const trials = report?.tasks.reduce((n, row) => n + row.n, 0)
+  const successes = report?.tasks.reduce((n, row) => n + Math.round(row.success * row.n), 0)
   return (
     <>
-      <div className="line lab-tabs">
-        {['预训练效率', '世界模型', '语义等价性'].map((v, i) => (
-          <button key={v} aria-pressed={page === i} onClick={() => jump(i)}>
+      <section className="panel lab">
+        <h2>语义对齐 · 哪些动作差异值得纠正？</h2>
+        <p>训练时，策略从同一起点提出 {run.latest?.candidates ?? '多个'} 个候选动作。世界模型预测接下来半秒会发生什么，再看这种变化和指令所需的方向有多一致。多个动作可以同时达标。</p>
+        <small>{run.id}　·　训练至 {run.latest?.step.toLocaleString('zh-CN') ?? '—'} 步</small>
+      </section>
+      {error && <div className="notice">{error}</div>}
+      <div className="stats">
+        <div><small>正式任务成功率</small><strong>{pct(report?.models.A?.success)}</strong>
+          {trials != null && <small>{successes} / {trials} 局</small>}</div>
+        <div><small>固定开局与噪声，三条指令都成功</small>
+          <strong>{check ? check.all_destinations + ' / ' + check.triples : '—'}</strong>
+          <small>额外场景，单独计分</small></div>
+        <div><small>最近训练区间触发语义纠正的候选</small>
+          <strong>{pct(run.latest?.semantic_active)}</strong>
+          <small>训练信号，和仿真成功率分开统计</small></div>
+      </div>
+      <section className="panel lab">
+        <div className="row wrap">
+          <h3>动手算一次语义损失</h3>
+          <em>示意数据 · 不改变模型</em>
+        </div>
+        <p>假设示范得分 0.800，训练使用的容差为 {tolerance}，下限为 {num(threshold, 4)}。拖动滑块，观察单个候选低于下限时的不足量。</p>
+        <div className="line wrap">
+          <label htmlFor="candidate-score">候选得分 {num(candidate / 1000, 3)}</label>
+          <input id="candidate-score" type="range" min={0} max={1000} step={1}
+            value={candidate} onChange={(e) => change(Number(e.target.value))} />
+          <strong aria-live="polite">{loss > 0 ? '触发纠正' : '达到下限'} · 语义损失 {num(loss, 4)}</strong>
+        </div>
+        <p>只要达标，这一项损失就是零。动作模仿仍然生效。最终任务是否完成，由仿真器判定。</p>
+      </section>
+    </>
+  )
+}
+
+export function Research({ runs }: { runs: Run[] }) {
+  const [page, jump] = useState(0)
+  const [choice, select] = useState('')
+  const aligned = runs.filter((r) => r.protocol === 'libero-effect-v4' && r.tolerance != null)
+  const run = aligned.find((r) => r.id === choice) ?? aligned[0]
+  const showOther = !run || runs.some((r) => !aligned.includes(r))
+  const tabs = ['语义对齐', '训练效率', '世界模型', '语义等价性']
+  const active = !run && page === 0 ? 1 : !showOther ? 0 : page
+  return (
+    <>
+      {showOther && <div className="line lab-tabs">
+        {tabs.map((v, i) => (i > 0 || run) && (
+          <button key={v} aria-pressed={active === i} onClick={() => jump(i)}>
             {v}
           </button>
         ))}
-      </div>
-      {page === 0 ? <Efficiency runs={runs} /> : <Probes key={page} semantic={page === 2} />}
+      </div>}
+      {active === 0 && aligned.length > 1 && (
+        <select aria-label="语义对齐实验" value={run.id} onChange={(e) => select(e.target.value)}>
+          {aligned.map((r) => <option key={r.id}>{r.id}</option>)}
+        </select>
+      )}
+      {active === 0 ? <Alignment key={run.id} run={run} /> :
+        active === 1 ? <Efficiency runs={runs} /> : <Probes key={active} semantic={active === 3} />}
     </>
   )
 }

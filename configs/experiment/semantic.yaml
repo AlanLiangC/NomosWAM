@@ -1,0 +1,25 @@
+name: libero-semantic-v3-r512-seed42
+seed: 42
+gpus: 8
+batch: 256
+epochs: 50
+lr: 0.0003
+vision_lr: 0.00003
+warmup: 1000
+loss:
+  center_text: true
+  world: 0.25
+  value: 0.2
+  endpoint: 0.15
+  achieved_fm: 0.05
+  semantic: 0.25
+  tolerance: 0.025
+  candidates: 4
+  sufficient_score: 0.8
+  positive_prior: 0.5
+actors_per_gpu: 2
+replay_batch: 8
+recent_per_task: 16
+publish_every: 200
+log_every: 50
+save_every: 1000

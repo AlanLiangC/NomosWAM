@@ -25,12 +25,12 @@ def _stage(source, root):
         return None
 
 
-def prefetch_resume(acc, source):
+def prefetch_resume(acc, source, **load_kwargs):
     """Return a loader. Only rank zero reads the shared checkpoint during startup."""
     root = os.getenv("NOMOS_RESUME_CACHE")
     world = acc.num_processes
     if not root or int(os.getenv("LOCAL_WORLD_SIZE", "1")) != world:
-        return lambda: acc.load_state(str(source))
+        return lambda: acc.load_state(str(source), **load_kwargs)
     future = None
     if acc.is_main_process:
         pool = ThreadPoolExecutor(max_workers=1)
@@ -43,7 +43,7 @@ def prefetch_resume(acc, source):
         try:
             if world > 1:
                 dist.broadcast_object_list(paths, src=0)
-            acc.load_state(paths[0])
+            acc.load_state(paths[0], **load_kwargs)
             acc.wait_for_everyone()
         finally:
             if tmp is not None:

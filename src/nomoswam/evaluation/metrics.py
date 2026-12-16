@@ -58,10 +58,14 @@ def compare(rows):
     """Missing arms are never failures. Only paired rows enter the A/B delta."""
     table = defaultdict(dict)
     for r in rows:
-        table[(r["suite"], r["task"], r["trial"])][r["arm"]] = r
+        group = table[(r["suite"], r["task"], r["trial"])]
+        if r["arm"] in group:
+            raise ValueError("Duplicate result for the same trial and arm")
+        group[r["arm"]] = r
     perf = defaultdict(list)
     latencies = defaultdict(list)
     pairs = defaultdict(list)
+    paired_outcomes = defaultdict(list)
     by_suite = defaultdict(lambda: defaultdict(list))
     for (suite, task, _), group in table.items():
         for arm, row in group.items():
@@ -69,14 +73,16 @@ def compare(rows):
             latencies[arm].extend(row.get("latency", []))
         if "A" in group and "B" in group:
             a, b = group["A"], group["B"]
-            if (a["scene_seed"], a["instruction"], a.get("initial_hash")) != (
-                b["scene_seed"],
-                b["instruction"],
-                b.get("initial_hash"),
+            if a.get("render_size") != b.get("render_size"):
+                raise ValueError("Mismatched A/B rendering resolution")
+            if any(
+                a.get(k) != b.get(k)
+                for k in ("scene_seed", "instruction", "initial_hash", "layout_hash", "observation_hash")
             ):
                 raise ValueError("Mismatched A/B initial state or instruction")
             delta = int(b["success"]) - int(a["success"])
             pairs[task].append(delta)
+            paired_outcomes[task].append((a["success"], b["success"]))
             by_suite[suite][task].append(delta)
     scores = {}
     for arm in latencies:
@@ -118,6 +124,9 @@ def compare(rows):
 
     stats = paired(pairs)
     if stats["count"]:
+        # A lane can finish one model first. Compute both rates on exactly the paired trials.
+        rates = np.mean([np.mean(group, axis=0) for group in paired_outcomes.values()], axis=0)
+        stats.update(A=float(rates[0]), B=float(rates[1]))
         ratio = (
             scores["B"]["p95"] / scores["A"]["p95"]
             if scores["A"]["p95"] and scores["B"]["p95"]

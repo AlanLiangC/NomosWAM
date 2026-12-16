@@ -1,4 +1,7 @@
 libero:
+  render_size: 512
+  full_video_stride: 5
+  envs_per_gpu: 8
   full_trials: 50
   replan: 10
   settle: 30

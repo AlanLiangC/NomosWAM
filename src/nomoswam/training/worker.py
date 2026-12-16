@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import torch
@@ -18,6 +19,7 @@ from nomoswam.config import MODEL, TRAIN, atomic, read
 from nomoswam.data.manifest import load_manifest
 from nomoswam.data.samples import Windows, collate
 from nomoswam.models.nomos import create
+from nomoswam.training.intent_state import base_signature, omit_base, one_model_read, restore_with_base
 from nomoswam.training.prefetch import prefetch_resume
 from nomoswam.training.schedule import interval_end, offset
 from nomoswam.training.semantic import calibrate
@@ -59,8 +61,20 @@ def save(acc, model, run, config, doc, progress, validation, *, policy_only=Fals
     prev = read(run / "progress.json") if (run / "progress.json").exists() else {}
     state_dir = run / "resume" / tag
     # Only the early diagnostic omits optimizer/RNG state. It is never a resume point.
+    compact = (
+        config.get("schedule") == "intent"
+        and stage == 1
+        and config["zero"]
+        and progress["step"] > 100
+        and os.getenv("NOMOS_COMPACT_RESUME", "1") == "1"
+    )
     if not policy_only:
-        acc.save_state(str(state_dir), safe_serialization=False)
+        if compact:
+            with omit_base(model):
+                acc.save_state(str(state_dir), safe_serialization=False, exclude_frozen_parameters=True)
+            progress = {**progress, "frozen_base": base_signature()}
+        else:
+            acc.save_state(str(state_dir), safe_serialization=False)
     acc.wait_for_everyone()
     if acc.is_main_process:
         folder.mkdir(exist_ok=True, parents=True)
@@ -84,7 +98,8 @@ def save(acc, model, run, config, doc, progress, validation, *, policy_only=Fals
                 run / "progress.json",
                 {**progress, "tag": tag, "id": meta["id"], "validation": validation},
             )
-            if prev.get("tag") and prev["tag"] != tag:
+            # Retain the initial full checkpoint until a compact restart is verified.
+            if prev.get("tag") and prev["tag"] != tag and not (compact and not prev.get("frozen_base")):
                 shutil.rmtree(run / "resume" / prev["tag"], ignore_errors=True)
     acc.wait_for_everyone()
 
@@ -99,6 +114,7 @@ def log(run, stats):
 
 def main(run, until_step=None):
     cfg = read(run / "config.json")
+    attempt = os.environ.get("TORCHELASTIC_RUN_ID", "standalone")
     bench = cfg["benchmark"]
     doc = load_manifest(bench, cfg["percent"])
     if doc["hash"] != cfg["manifest"]:
@@ -111,12 +127,33 @@ def main(run, until_step=None):
     rank, world = a.process_index, a.num_processes
     if rank == 0:
         print(f"Loading {bench} stage {stage} on {world} GPUs at update {step}", flush=True)
+    intent = cfg["schedule"] == "intent"
     if resume:
-        load_state = prefetch_resume(a, run / "resume" / previous["tag"])
+        opts = {}
+        path = run / "resume" / previous["tag"]
+        if (
+            intent
+            and cfg["zero"]
+            and not (path / "pytorch_model" / "mp_rank_00_model_states.pt").is_file()
+        ):
+            raise FileNotFoundError(f"Incomplete ZeRO resume in {path}")
+        if "frozen_base" in previous:
+            if previous["frozen_base"] != base_signature():
+                raise ValueError("Frozen Wan weights changed since saving this resume point")
+            opts["custom_load_fn"] = restore_with_base
+        load_state = prefetch_resume(a, path, **opts)
     set_seed(cfg["seed"])
-    net = create(bench, cfg["variant"], str(a.device))
+    if intent and resume and cfg["zero"] and "frozen_base" not in previous:
+        # This checkpoint contains every parameter. Skip redundant initialization
+        # only when DeepSpeed is about to perform a strict full restore.
+        from transformers.modeling_utils import no_init_weights
+
+        with no_init_weights():
+            net = create(bench, cfg["variant"], str(a.device), inference=True)
+    else:
+        net = create(bench, cfg["variant"], str(a.device))
     start_step = offset(run, cfg)
-    early = cfg["schedule"] == "early"
+    early = cfg["schedule"] == "early" or intent
     if stage == 2 and not resume:
         if previous.get("stage") != 1:
             raise RuntimeError("Stage 1 checkpoint missing")
@@ -139,7 +176,21 @@ def main(run, until_step=None):
     )
     model, opt = a.prepare(net, opt)
     if resume:
-        load_state()
+        restore_start = time.monotonic()
+        context = nullcontext()
+        if intent and cfg["zero"] and not os.getenv("NOMOS_RESUME_CACHE"):
+            import deepspeed
+
+            if deepspeed.__version__ == "0.18.5" and model.mp_world_size == 1:
+                context = one_model_read(
+                    model.checkpoint_engine, path / "pytorch_model" / "mp_rank_00_model_states.pt"
+                )
+        with context:
+            load_state()
+        if intent and cfg["zero"] and model.global_steps != step:
+            raise RuntimeError(f"Expected optimizer step {step}, restored {model.global_steps}")
+        if rank == 0:
+            print(f"Restored step {step} in {time.monotonic() - restore_start:.1f}s", flush=True)
     else:
         set_seed(cfg["seed"] + stage * 100, device_specific=True)
     batch = cfg["batch"]
@@ -152,7 +203,12 @@ def main(run, until_step=None):
     if net.distilled and net.semantic:
         margins = calibrate(net, doc, run, rank, world, cfg["protocol"])
     data = Windows(
-        doc, f"{cfg['seed']}/{stage}/{epoch}", net.distilled, cache=cfg["cache"], margins=margins
+        doc,
+        f"{cfg['seed']}/{stage}/{epoch}",
+        net.distilled,
+        cache=cfg["cache"],
+        margins=margins,
+        intent=cfg["variant"] if intent else None,
     )
     rng = torch.Generator().manual_seed(cfg["seed"] + (1 if early else stage) * 100000 + epoch)
     order = torch.randperm(len(data), generator=rng).tolist()
@@ -187,6 +243,9 @@ def main(run, until_step=None):
         lr = TRAIN["lr"][stage - 1] * factor
         for group in opt.param_groups:
             group["lr"] = lr
+        if intent and stage == 1 and step >= 100:
+            # Use spare VRAM for the same activation policy on both paired arms.
+            net.cfg["keep_video_blocks"] = int(os.getenv("NOMOS_KEEP_VIDEO_BLOCKS", "0"))
         with a.accumulate(model):
             loss, metrics = model(samples, step, feedback=step % every == 0)
             if not torch.isfinite(loss):
@@ -208,6 +267,7 @@ def main(run, until_step=None):
         pause = start_step + step == until_step
         checkpoint = at_end or pause or step % TRAIN["save_every"] == 0
         val = {}
+        validation_start = time.monotonic()
         # A fixed early diagnostic catches a bad run before the first long development interval.
         first_check = stage == 1 and step in (10, 100) and not cfg["smoke"]
         if pause or first_check or step % TRAIN["eval_every"] == 0 or at_end and not cfg["smoke"]:
@@ -216,6 +276,7 @@ def main(run, until_step=None):
                 doc,
                 rank,
                 world,
+                intent=intent,
                 full=pause or first_check or step == total or (early and at_end and stage == 1),
             )
             if a.is_main_process:
@@ -231,6 +292,22 @@ def main(run, until_step=None):
                 norm = model.get_global_grad_norm()
             if a.is_main_process:
                 sec = time.monotonic() - start
+                data_metrics = dict(zip(sums, avg))
+                if intent:
+                    for key in list(data_metrics):
+                        if key.endswith(("_count", "_fm_sum")):
+                            data_metrics[key] *= world * occurrences[key]
+                            if key.endswith("_count"):
+                                data_metrics[key] = round(data_metrics[key])
+                    for route in ("language", "near", "far"):
+                        n = data_metrics.get(route + "_count")
+                        if n:
+                            data_metrics[route + "_fm"] = data_metrics[route + "_fm_sum"] / n
+                    data_metrics.update(
+                        attempt=attempt,
+                        keep_video_blocks=net.cfg.get("keep_video_blocks", 0),
+                        validation_s=time.monotonic() - validation_start if val else 0.0,
+                    )
                 log(
                     run,
                     dict(
@@ -246,7 +323,7 @@ def main(run, until_step=None):
                         samples_s=batch * (step - last) / sec,
                         loader_wait_s=waiting,
                         eta_s=sec * (total - step) / (step - last),
-                        **dict(zip(sums, avg)),
+                        **data_metrics,
                     ),
                 )
             sums = {}

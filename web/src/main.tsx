@@ -65,7 +65,7 @@ function Stats({ rows }: { rows: [string, string][] }) {
 function Training({ runs }: { runs: Run[] }) {
   const [name, pick] = useState(''),
     [data, set] = useState<Metric[]>([])
-  const run = runs.find((r) => r.id === name) || runs[0],
+  const run = runs.find((r) => r.id === name) || runs.find((r) => r.status?.state === 'training') || runs[0],
     m = run?.latest
   useEffect(() => {
     if (run) api<Metric[]>('experiments/' + run.id + '/metrics').then(set)
@@ -73,8 +73,23 @@ function Training({ runs }: { runs: Run[] }) {
   if (!run) return <p className="panel">还没有训练记录。开始训练后会自动显示曲线和验证结果。</p>
   const valid = data.filter((x) => x.validation?.gate).at(-1)?.validation
   const check = run.semantic_check
+  const effect = m?.direction_loss != null
+  const reachability = !effect && m?.candidates != null
   const fields = [
     ['action_fm', '动作 FM'],
+    ['action_loss', '动作预测误差'],
+    ['direction_loss', '指令对应的变化方向误差'],
+    ['world_loss', '世界模型预测误差'],
+    ['value_loss', reachability ? '可达性损失' : '成败预测交叉熵'],
+    ['reference_score', effect ? '示范引起的变化与指令方向的一致度' : '示范动作的可达性得分'],
+    ['candidate_score', effect ? '候选引起的变化与指令方向的一致度' : '候选动作的可达性得分'],
+    ['sufficient_fraction', '达到可达性阈值的候选占比'],
+    ['partial_fraction', '回放中不足 10 步的动作段占比'],
+    ['corrected_tasks', '触发纠正的任务数'],
+    ['endpoint_loss', '当前画面是否满足指令的判断损失'],
+    ['achieved_fm', '首次完成目标的动作 FM'],
+    ['reached_fraction', '回放中首次完成目标的窗口占比'],
+    ['reassigned_fraction', '回放中按其他目标学习动作的窗口占比'],
     ['video_fm', '视频 FM'],
     ['grad_norm', '梯度范数'],
     ['bridge_grad', '桥接梯度'],
@@ -82,7 +97,8 @@ function Training({ runs }: { runs: Run[] }) {
     ['static_rate', '静止占比'],
     ['semantic_score', '语义得分'],
     ['semantic_loss', '语义损失'],
-    ['semantic_active', '需要语义纠正的比例'],
+    ['semantic_eligible', '具备成败反馈的示范窗口占比'],
+    ['semantic_active', effect ? '低于容差下限的候选占比' : reachability ? '触发语义纠正的候选占比' : '触发语义纠正的窗口占比'],
     ['outlier_rate', '离群动作分量占比'],
   ] as const
   return (
@@ -101,9 +117,40 @@ function Training({ runs }: { runs: Run[] }) {
           ['优化步', m ? m.step + ' / ' + m.total : '—'],
           ['吞吐 · 样本/秒', num(m?.samples_s)],
           ['峰值显存 · GB', num(m?.peak_gb, 1)],
-          ['训练 GPU 小时', num(run.gpu_hours)],
+          run.variant === 'Semantic' && run.status?.state === 'training'
+            ? ['预计剩余训练时间', m?.eta_s ? Math.ceil(m.eta_s / 60) + ' 分钟' : '—']
+            : ['训练 GPU 小时', num(run.gpu_hours)],
         ]}
       />
+      {effect && m && (
+        <section className="panel">
+          <h3>语义对齐 · 哪些动作差异需要纠正？</h3>
+          <p>
+            每个起点检查 {m.candidates} 个候选。预测效果得分比示范低超过 {run.tolerance} 才触发语义纠正，本区间触发比例为 {pct(m.semantic_active)}。
+            达标的候选都没有额外语义损失，动作模仿仍然生效。语义损失权重为 {m.semantic_weight}。
+          </p>
+        </section>
+      )}
+      {run.variant === 'Semantic' && !effect && m && (
+        <section className="panel">
+          <div className="row">
+            <h3>训练中的真实仿真反馈</h3>
+            <b>{reachability ? m.mixed_tasks : m.eligible_tasks} / 40 项任务已有两种结果</b>
+          </div>
+          <p>
+            累计成功 {m.sim_success} 次，失败 {m.sim_failure} 次。正式评测单独计分。
+            {reachability
+              ? <>每个示范起点检查 {m.candidates} 组候选动作。本区间有 {m.corrected_tasks} 项任务触发纠正，比例为全部候选的 {pct(m.semantic_active)}。可达性得分不代表实际成功率。</>
+              : '每项任务最近 16 个回合里同时出现成功和失败后，策略才会用世界模型检查这项任务的动作。'}
+          </p>
+          {m.reached_fraction != null && (
+            <p>
+              本记录区间的回放样本中，{pct(m.reached_fraction)} 首次满足了某条指令，
+              其中按其他指令学习的样本占全部回放的 {pct(m.reassigned_fraction)}。这两项受抽样方式影响。
+            </p>
+          )}
+        </section>
+      )}
       {valid?.gate && (
         <div className="panel line wrap">
           <b>离线验证</b>
@@ -133,7 +180,7 @@ function Training({ runs }: { runs: Run[] }) {
       <div className="grid">
         {fields.map(([f, label]) => {
           const points = data.flatMap((r) => (r[f] == null ? [] : [r[f]!]))
-          if (!points.length && (f.startsWith('semantic_') || f === 'outlier_rate')) return null
+          if (!points.length) return null
           return (
             <section className="panel" key={f}>
               <div className="row">
@@ -151,18 +198,45 @@ function Training({ runs }: { runs: Run[] }) {
 }
 function Comparison({ r, job }: { r: Report; job: Job }) {
   const p = r.paired
+  const checks = r.matched ? [{ title: '同场景放碗', check: r.matched }]
+    : Object.entries(r.models).flatMap(([arm, m]) => m.matched ? [{title: arm + ' · 同场景放碗', check: m.matched}] : [])
   const pp = (v: number | null) => (v == null ? '—' : num(v * 100, 1) + ' pp')
   return (
     <>
-      <Stats
+      {job.render_size && <p>双视角渲染 {job.render_size} × {job.render_size}　·　{job.state === 'completed' ? '评测完成' : '评测中途各任务进度不同，结果会随进度变化'}</p>}
+      {job.checkpoints.length === 1 ? (
+        <Stats
+          rows={[
+            [job.state === 'completed' && job.preset === 'full' ? '正式任务成功率' : '已测任务成功率', pct(r.models.A?.success)],
+            ['已完成回合', String(job.done)],
+            ['P95 延迟', num(r.models.A?.p95, 0) + ' ms'],
+            ['评测 GPU 小时', num(r.gpu_hours, 3)],
+          ]}
+        />
+      ) : <Stats
         rows={[
+          ['A 配对成功率', pct(p.A ?? (job.state === 'completed' ? r.models.A?.success : undefined))],
+          ['B 配对成功率', pct(p.B ?? (job.state === 'completed' ? r.models.B?.success : undefined))],
           ['成功率增益 · B − A', pp(p.gain)],
           ['配对 95% 区间', p.ci[0] != null ? p.ci.map(pp).join(' 至 ') : '任务数不足'],
           ['有效配对', String(p.count)],
           ['P95 比值', num(p.p95_ratio, 3)],
           ['评测 GPU 小时', num(r.gpu_hours, 3)],
         ]}
-      />
+      />}
+      {checks.map(({title,check}) => (
+        <section className="panel" key={title}>
+          <h3>{title} · 独立统计</h3>
+          <p>对齐 {check.matched_scenes} 个场景，排除 {check.excluded_scenes} 个初态不一致的场景。以下回合不计入正式成功率。</p>
+          <Stats rows={[
+            ['固定场景与噪声 · 三条指令都成功', check.all_destinations + ' / ' + check.triples],
+            ['固定场景与指令 · 两次采样都成功', check.two_successes + ' / ' + check.pairs],
+          ]} />
+          {check.two_successes > 0 && check.mean_path_distance_threshold_m != null && (
+            <p>在两次都成功的 {check.two_successes} 对中，{check.distinct_successful_paths} 对的末端路径平均相距至少 {num(100 * check.mean_path_distance_threshold_m, 0)} cm。路径差异只作描述，不参与成功判定。</p>
+          )}
+        </section>
+      ))}
       <section className="panel">
         <div className="row">
           <h2>任务表现</h2>
@@ -170,6 +244,9 @@ function Comparison({ r, job }: { r: Report; job: Job }) {
             导出报告 <ArrowUpRight size={14} />
           </a>
         </div>
+        {job.checkpoints.length === 2 && (
+          <p>上方成功率和增益只使用双方都完成且开局一致的回合，按任务等权计算。下表列出各模型已完成的全部回合。</p>
+        )}
         <div className="table">
           <table>
             <thead>
@@ -179,8 +256,8 @@ function Comparison({ r, job }: { r: Report; job: Job }) {
                 <th>任务</th>
                 <th>回合</th>
                 <th>成功率</th>
-                <th>动作二阶差分</th>
-                <th>P95 延迟</th>
+                <th>模型整体动作二阶差分</th>
+                <th>模型整体 P95 延迟</th>
               </tr>
             </thead>
             <tbody>
@@ -200,7 +277,7 @@ function Comparison({ r, job }: { r: Report; job: Job }) {
             </tbody>
           </table>
         </div>
-        {!p.count && <p>在新建评测中选择双模型配对，使用相同初始状态与指令计算成功率差。</p>}
+        {job.checkpoints.length === 1 && <p>在新建评测中选择双模型配对，使用相同初始状态与指令计算成功率差。</p>}
       </section>
     </>
   )
@@ -346,7 +423,7 @@ function App() {
         {training && (
           <div className="notice">
             <Clock3 size={16} />
-            {act.experiment} 使用 GPU 训练中，队列将在下个断点运行。
+            {act.experiment} 正在训练，评测请求已启用排队。
           </div>
         )}
         {ed && cat && (
@@ -425,7 +502,7 @@ function App() {
               >
                 {data.jobs.map((j) => (
                   <option value={j.id} key={j.id}>
-                    {benchLabel[j.benchmark]} · {j.cases[0][1]} · {time(j.created)} · {j.id.slice(0, 6)}
+                    {benchLabel[j.benchmark]} {j.render_size ? j.render_size + '²' : ''} · {j.cases[0][1]} · {time(j.created)} · {j.id.slice(0, 6)}
                   </option>
                 ))}
               </select>
@@ -473,7 +550,7 @@ function App() {
                                 {benchLabel[j.benchmark]} ·{' '}
                                 {j.cases.length > 1 ? j.cases.length + ' 项' : j.cases[0][1]}
                               </button>
-                              <small>　{j.preset}</small>
+                              <small>　{j.preset}{j.render_size && ' · ' + j.render_size + '²'}</small>
                             </td>
                             <td title={j.checkpoints.join(' / ')}>
                               {j.checkpoints.length === 2 ? 'A / B 配对' : '单模型'}
