@@ -1,0 +1,31 @@
+# Single-stage adaptation from the published 384x320, three-camera RoboTwin policy.
+name: robotwin-wam-visual-v2-seed42
+benchmark: robotwin
+seed: 42
+release: 776475b22566a791854ecf31cf3b50f25e7d8d94c343132ec16eb94994aa9e63
+gpus: 8
+batch: 128
+epochs: 5
+stride: 8
+rank: 16
+layers: 12
+adapter_lr: 0.000025
+proxy_lr: 0.0003
+warmup: 500
+semantic: 0.01
+tolerance: 0.01
+ema: 0.99
+log_every: 20
+save_every: 500
+pilot:
+  episodes_per_task: 16
+  epochs: 2
+  warmup: 40
+  save_every: 200
+  log_every: 10
+panel:
+  all_tasks: true
+  seed: 1850
+  min_net_wins: 10
+  max_suite_loss: 0
+  max_drop_from_release: 3

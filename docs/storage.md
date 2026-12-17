@@ -23,7 +23,9 @@ df -h "$TMPDIR" "$XDG_CACHE_HOME" .runtime runs
 |---|---|
 | 原始数据 | `/inspire/dataset/fastwam-robotwin-libero/version-20260810`，只读 |
 | 预训练权重 | `$P/Projects/pure_checkpoints/Wan-AI`，FastWAM 和文本预计算共用，直接读取原件 |
-| 备用 FastWAM RoboTwin 发布权重 | `$P/Projects/pure_checkpoints/yuanty/fastwam/8eaceeb24c3cc92ff2a9c9a9d266a4941b836705/`，含 3 相机权重与配套归一化统计。本次续训直接读首轮 NomosWAM 权重 |
+| FastWAM RoboTwin 发布权重 | `$P/Projects/pure_checkpoints/yuanty/fastwam/8eaceeb24c3cc92ff2a9c9a9d266a4941b836705/`，当前三相机微调直接读取 384 高度的模型和配套统计，导出时只保存策略适配器 |
+| 三相机视觉特征 | `.runtime/robotwin-wam/<哈希>/` 按数据清单、VAE 和采样间隔隔离，约 33 GiB。可选预读把 RGB 放在 Linux 匿名内存，`ram.json` 只记录进程和索引，首轮读完后自动释放。预读不可用时直接读取原视频 |
+| 三相机微调与诊断 | `runs/experiments/robotwin-wam-visual-v2-seed42/` 保存断点和指标，`runs/reports/robotwin-v3/` 保存推理校验与配对汇总，`.runtime/logs/rt3/` 保存本次日志 |
 | 仿真环境、派生权重、文本和训练特征 | 仓库的 `.runtime/`，按数据和模型版本隔离 |
 | RoboTwin 三路视频预处理 | `.runtime/robotwin-rgb-160-s5-v1/<清单哈希>/`，全部约 177 GiB，含训练和验证的图像、动作、合并后的文本特征。可选预读用 Linux 匿名共享内存，显卡载入后释放 |
 | RoboTwin 快速验证及日志 | `runs/reports/robotwin-effect-screen/` 保存八组结果，`.runtime/logs/robotwin/` 存放运行日志，`.runtime/robotwin-deploy-test/` 是独立的部署自测 |

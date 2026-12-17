@@ -48,6 +48,38 @@ def metrics(name):
     return out
 
 
+def covered_rounds(job, rows):
+    """A slow task must not disappear from the intermediate single-model score."""
+    expected = {tuple(case) for case in job["cases"]}
+    rounds = [{} for _ in range(job["trials"])]
+    for row in rows:
+        key = (row["suite"], row["task"])
+        trial = row["trial"]
+        if (
+            row["arm"] != "A"
+            or key not in expected
+            or not 0 <= trial < len(rounds)
+            or key in rounds[trial]
+        ):
+            raise ValueError("Unexpected episode in full RoboTwin evaluation")
+        rounds[trial][key] = row["success"]
+    suites = {s: {"successes": 0, "n": 0} for s, _ in job["cases"]}
+    count = 0
+    for group in rounds:
+        if group.keys() != expected:
+            break
+        count += 1
+        for (suite, _), won in group.items():
+            suites[suite]["successes"] += int(won)
+            suites[suite]["n"] += 1
+    return {
+        "rounds": count,
+        "successes": sum(s["successes"] for s in suites.values()),
+        "n": count * len(expected),
+        "suites": suites,
+    }
+
+
 def summary(jid):
     j = store.job(jid)
     f = RUNS / "evaluations" / j["id"] / "summary.json"
@@ -57,7 +89,11 @@ def summary(jid):
         if matched.is_file():
             report["matched"] = read(matched)
         return report
-    return compare(store.episodes(jid))
+    rows = store.episodes(jid)
+    result = compare(rows)
+    if j["benchmark"] == "robotwin" and j["preset"] == "full" and len(j["checkpoints"]) == 1:
+        result["covered"] = covered_rounds(j, rows)
+    return result
 
 
 def report(name):

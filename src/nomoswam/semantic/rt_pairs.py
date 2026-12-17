@@ -60,19 +60,29 @@ def arm_id(model, replan, blend=False):
     return model if replan == 20 else f"{model}-replan{replan}"
 
 
-def run(args, rank):
+def run(args, rank, *, root=None, assigned=None, preset="dev"):
+    """Evaluate assigned paired starts, or the default development shard."""
     import torch
 
     from nomoswam.evaluation.client import Simulator, scene
     from nomoswam.evaluation.worker import Policy, Text, checked_reset
 
     torch.set_num_threads(1)
-    root = ROOT / str(args.seed)
+    root = ROOT / str(args.seed) if root is None else root
     ref_dir = root / BASE
     arm = arm_id(args.checkpoint, args.replan, args.blend)
-    policy = Policy(store.models()[args.checkpoint])
+    if assigned is None:
+        assigned = panel(args.all_tasks)[rank::8]
+    pending = [case for case in assigned if not path(root / arm, case).exists()]
+    if not pending:
+        return
+    from .rt_wam import REFERENCE, Deployment
+
+    policy = (
+        Deployment("cuda:0") if args.checkpoint == REFERENCE else Policy(store.models()[args.checkpoint])
+    )
     text, lock = Text("cuda"), Lock()
-    config = {"benchmark": "robotwin", "seed": args.seed, "instruction": "unseen", "preset": "dev"}
+    config = {"benchmark": "robotwin", "seed": args.seed, "instruction": "unseen", "preset": preset}
 
     def lane(cases):
         if not cases:
@@ -92,8 +102,20 @@ def run(args, rank):
                 t, limit = 0, int(obs["limit"])
                 q = [obs["state"]]
                 previous = None
+                calls = []
                 while t < limit:
-                    full = policy(obs["images"], obs["state"], ctx, ident["scene_seed"] + t, history=q)
+                    if args.replan == 24:
+                        # CUDA graph buffers are shared by all lanes on the device.
+                        with lock:
+                            start = time.monotonic()
+                            full = policy(
+                                obs["images"], obs["state"], ctx, ident["scene_seed"] + t, history=q
+                            )
+                            calls.append(time.monotonic() - start)
+                    else:
+                        full = policy(
+                            obs["images"], obs["state"], ctx, ident["scene_seed"] + t, history=q
+                        )
                     if args.blend:
                         from .rt_policy import overlapping
 
@@ -124,12 +146,11 @@ def run(args, rank):
                     "limit": limit,
                     "closures": int((close > 0).sum()),
                     "elapsed": time.monotonic() - begin,
+                    **({"latency_ms": [1000 * x for x in calls]} if calls else {}),
                 }
                 atomic(path(root / arm, case), row)
                 print(rank, task, suite, trial, t, row["success"], round(row["elapsed"], 1), flush=True)
 
-    cases = panel(args.all_tasks)
-    pending = [case for case in cases[rank::8] if not path(root / arm, case).exists()]
     with ThreadPoolExecutor(3) as pool:
         list(pool.map(lane, (pending[i::3] for i in range(3))))
 
@@ -270,12 +291,14 @@ def main():
     p.add_argument("--checkpoint", default=BASE)
     p.add_argument("--seed", type=int)
     p.add_argument("--all-tasks", action="store_true", help="Use the independent 100-pair panel")
-    p.add_argument("--replan", type=int, choices=(10, 20), default=20)
+    p.add_argument("--replan", type=int, choices=(10, 20, 24), default=20)
     p.add_argument("--blend", action="store_true")
     p.add_argument("--rank", type=int)
     args = p.parse_args()
     spec = config("experiment/robotwin_recovery")["pilot"]
-    if args.all_tasks:
+    if args.all_tasks and args.replan == 24:
+        spec = config("experiment/robotwin_wam")["panel"]
+    elif args.all_tasks:
         spec = dict(spec, all_tasks=True, seed=1850)
     if args.seed is not None and args.seed != spec["seed"]:
         p.error(f"Use seed {spec['seed']} for this panel")
@@ -284,20 +307,35 @@ def main():
     if args.rank is not None:
         run(args, args.rank)
         return
-    if store.models()[args.checkpoint][0]["benchmark"] != "robotwin":
-        raise ValueError("Expected a RoboTwin policy")
+    from .rt_wam import REFERENCE
+
+    if args.checkpoint != REFERENCE:
+        meta = store.models()[args.checkpoint][0]
+        if meta["benchmark"] != "robotwin":
+            raise ValueError("Expected a RoboTwin policy")
+        wam = "wam_policy" in meta
+    else:
+        wam = True
+    if wam != (args.replan == 24):
+        p.error("Use --replan 24 for the FastWAM policy and its adapters only")
     with store.lease():
         folder = ROOT / str(args.seed)
         if arm != BASE and any(
             not path(folder / BASE, case).is_file() for case in panel(args.all_tasks)
         ):
             raise ValueError("Run the original policy on all panel starts before testing candidates")
+        # A completed panel only needs revalidation and a fresh summary.
+        missing = {
+            i % 8
+            for i, case in enumerate(panel(args.all_tasks))
+            if not path(folder / arm, case).is_file()
+        }
         procs = [
             subprocess.Popen(
                 [sys.executable, "-u", "-m", __spec__.name, *sys.argv[1:], "--rank", str(i)],
                 env={**os.environ, "CUDA_VISIBLE_DEVICES": str(i)},
             )
-            for i in range(8)
+            for i in sorted(missing)
         ]
         codes = [p.wait() for p in procs]
         if any(codes):

@@ -398,7 +398,8 @@ class RoboTwin:
         # Actuate every command with the vendor TOPP and success check. Collect
         # joint targets on every tick and render only at the requested boundaries.
         commands, stride = data["actions"], data["stride"]
-        if stride < 1 or len(commands) < 1:
+        offset = data.get("offset", 0)
+        if not 0 <= offset < stride or len(commands) < 1:
             raise ValueError("Invalid RoboTwin chunk")
         states, frames = [], []
         env = self.env
@@ -414,7 +415,7 @@ class RoboTwin:
                 env._update_render = render
             success = bool(env.eval_success)
             done = success or env.take_action_cnt >= env.step_lim
-            if done or i == len(commands) or i % stride == 0:
+            if done or i == len(commands) or (offset + i) % stride == 0:
                 observation = self.pack()
                 frames.append(observation["images"])
                 states.append(observation["state"])

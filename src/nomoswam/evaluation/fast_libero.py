@@ -52,12 +52,18 @@ def execute(sim, policy, ctx, obs, ep, folder, stride, preview):
     """Run every action and retain every proprioceptive sample. Thin video only."""
     bench = getattr(policy, "bench", "libero")
     rt = bench == "robotwin"
-    forecast = HORIZON * policy.codec.spacing if rt else EVAL["libero"]["replan"]
+    forecast = (
+        getattr(policy, "forecast", HORIZON * policy.codec.spacing) if rt else EVAL["libero"]["replan"]
+    )
     blend = rt and getattr(policy, "execution", "chunk") == "overlap"
-    horizon = 10 if blend else forecast
+    horizon = 10 if blend else getattr(policy, "replan", forecast)
     previous = None
-    if (not rt and horizon != HORIZON) or stride < 1 or horizon % stride:
-        raise ValueError("Camera recording interval must divide the policy horizon")
+    if (
+        stride < 1
+        or not 0 < horizon <= forecast
+        or (not rt and (horizon != HORIZON or horizon % stride))
+    ):
+        raise ValueError("Invalid recording interval or policy horizon")
     actions, states, latency = [], [obs["state"].tolist()], []
     last = 0
     with closing(Recorder(folder, ep["fps"], stride, bench)) as video:
@@ -84,22 +90,28 @@ def execute(sim, policy, ctx, obs, ep, folder, stride, preview):
                 from nomoswam.semantic.rt_policy import overlapping
 
                 chunk, previous = overlapping(chunk, previous), chunk
-            command = chunk[: ep["limit"] - step]
-            obs = sim.request("advance", {"actions": command, "stride": stride})
+            command = chunk[: min(horizon, ep["limit"] - step)]
+            packet = {"actions": command, "stride": stride}
+            if step % stride:
+                packet["offset"] = step % stride
+            obs = sim.request("advance", packet)
             n = obs["executed"]
+            # A planning boundary (e.g. 24) need not be a video tick (e.g. 20/30).
+            ticks = [*range(step + stride - step % stride, step + n, stride), step + n]
             if (
                 not 0 < n <= len(command)
                 or (n < len(command) and not obs["done"])
                 or obs["states"].shape != (n, BENCH[bench]["state_dim"])
-                or len(obs["frames"]) != (n + stride - 1) // stride
+                or len(obs["frames"]) != len(ticks)
                 or not np.isfinite(obs["states"]).all()
             ):
                 raise ValueError("Simulator returned a malformed trace")
             actions.extend(command[:n].tolist())
             states.extend(obs["states"].tolist())
-            for offset, frames in enumerate(obs["frames"], 1):
+            for tick, frames in zip(ticks, obs["frames"], strict=True):
                 image = compose(frames, bench)
-                video.write(image, step + min(offset * stride, n))
+                if tick % stride == 0 or obs["done"] or tick == ep["limit"]:
+                    video.write(image, tick)
             if obs["done"]:
                 break
     if rt:
@@ -149,6 +161,13 @@ def parallel(job, rank, world, completed, policies, text, evaluate, initial):
     if not groups and not checks:
         return
     lanes = min(EVAL[bench]["envs_per_gpu"], max(1, sum(map(len, groups))))
+    # Reserve renderer memory on the 48 GiB workers, especially for two 6B
+    # policies that may be evaluated together on previously unseen instructions.
+    n_wam = sum(hasattr(policy, "wam") for policy in policies)
+    if n_wam:
+        from nomoswam.orchestration.dispatch import robotwin_lanes
+
+        lanes = min(lanes, robotwin_lanes(n_wam))
     if len(groups) < lanes:
         # A web request can select just one task with many trials.
         groups = [[i] for group in groups for i in group]

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { FlaskConical, RefreshCw } from 'lucide-react'
-import { api, num, pct, Report, Run, suiteName, suiteResults, title } from './types'
+import { api, Job, num, pct, Report, Run, selectedRun, suiteName, suiteResults, title } from './types'
 import { Chart } from './Viewer'
 
 type Axis = 'gpu_hours' | 'total_gpu_hours' | 'step' | 'windows'
@@ -480,24 +480,30 @@ function Probes({ semantic }: { semantic: boolean }) {
   )
 }
 
-function Alignment({ run }: { run: Run }) {
-  const [report, setReport] = useState<Report>()
+type Evaluation = { current?: Job; report?: Report }
+
+function Alignment({ run, current, report: currentReport }: { run: Run } & Evaluation) {
+  const [stored, setReport] = useState<Report>()
   const [error, fail] = useState('')
   const [candidate, change] = useState(790)
-  const job = run.status?.state === 'completed' ? run.status.job : undefined
+  const job = run.status?.state === 'completed' ? run.status.job : Object.values(run.full ?? {}).at(-1)
+  const visible = !!job && current?.id === job
+  const complete = (visible ? current.state : run.status?.state) === 'completed'
+  const report = visible ? currentReport : stored
   useEffect(() => {
     let active = true
     setReport(undefined)
     fail('')
-    if (job) {
+    if (job && !visible) {
       api<Report>('comparisons/' + job)
         .then((r) => { if (active) setReport(r) })
         .catch((e) => { if (active) fail(String(e)) })
     }
     return () => { active = false }
-  }, [job])
+  }, [job, visible])
   const rt = run.benchmark === 'robotwin'
-  const horizon = rt ? `接下来 ${10 * (run.spacing ?? 1)} 步` : '接下来半秒'
+  const wam = run.protocol === 'robotwin-wam-v3'
+  const horizon = rt ? `接下来 ${wam ? 24 : 10 * (run.spacing ?? 1)} 步` : '接下来半秒'
   const tolerance = run.tolerance!
   const threshold = 0.8 - tolerance
   const loss = Math.max(0, threshold - candidate / 1000)
@@ -510,15 +516,16 @@ function Alignment({ run }: { run: Run }) {
     <>
       <section className="panel lab">
         <h2>语义对齐 · 哪些动作差异值得纠正？</h2>
-        <p>训练时，策略从同一起点提出 {run.latest?.candidates ?? '多个'} 个候选动作。世界模型预测{horizon}会发生什么，再看这种变化和指令所需的方向有多一致。多个动作可以同时达标。</p>
+        <p>训练时，策略从同一起点提出 {run.latest?.candidates ?? (wam ? 1 : '多个')} 个候选动作。世界模型预测{horizon}会发生什么，再看这种变化和指令所需的方向有多一致。不同动作都可以达标。</p>
         {run.execution === 'overlap' && <p>每 10 步重新观察，新旧计划逐步交接。正式对比中 A 为首轮模型，B 为本次续训模型。</p>}
         {run.episodes_per_task && <p>开发集短训 · 每任务 {run.episodes_per_task} 条训练轨迹。短测结果单独统计。</p>}
         <small>{run.id}　·　训练至 {run.latest?.step.toLocaleString('zh-CN') ?? '—'} 步</small>
       </section>
       {error && <div className="notice">{error}</div>}
       <div className="stats">
-        <div><small>{run.execution === 'overlap' ? '正式任务成功率 · B' : '正式任务成功率'}</small><strong>{pct(report?.models[arm]?.success)}</strong>
-          {trials != null && <small>{successes} / {trials} 局</small>}</div>
+        <div><small>{complete ? '正式任务成功率' : '已测任务成功率'}</small><strong>{pct(report?.models[arm]?.success)}</strong>
+          {trials != null && <small>模型 {arm} · 成功 {successes} / {trials} 局</small>}
+          {job && <p><a href={'?job=' + job + '&view=report'}>查看分任务结果</a></p>}</div>
         {rt ? <div><small>RoboTwin · 分环境成功率</small>
           <p>干净场景　{suiteResults(report, 'demo_clean', arm)}</p>
           <p>随机场景　{suiteResults(report, 'demo_randomized', arm)}</p>
@@ -547,11 +554,11 @@ function Alignment({ run }: { run: Run }) {
   )
 }
 
-export function Research({ runs }: { runs: Run[] }) {
+export function Research({ runs, current, report }: { runs: Run[] } & Evaluation) {
   const [page, jump] = useState(0)
   const [choice, select] = useState('')
-  const aligned = runs.filter((r) => (r.protocol === 'libero-effect-v4' || r.protocol === 'robotwin-effect-v1' || r.protocol === 'robotwin-recovery-v2') && r.tolerance != null)
-  const run = aligned.find((r) => r.id === choice) ?? aligned.find((r) => ['training', 'validating', 'evaluating'].includes(r.status?.state ?? '')) ?? aligned.find((r) => r.execution === 'overlap') ?? aligned[0]
+  const aligned = runs.filter((r) => ['libero-effect-v4', 'robotwin-effect-v1', 'robotwin-recovery-v2', 'robotwin-wam-v3'].includes(r.protocol ?? '') && r.tolerance != null)
+  const run = selectedRun(aligned, choice, current?.checkpoints[0])
   const showOther = !run || runs.some((r) => !aligned.includes(r))
   const tabs = ['语义对齐', '训练效率', '世界模型', '语义等价性']
   const active = !run && page === 0 ? 1 : !showOther ? 0 : page
@@ -569,7 +576,7 @@ export function Research({ runs }: { runs: Run[] }) {
           {aligned.map((r) => <option key={r.id}>{r.id}</option>)}
         </select>
       )}
-      {active === 0 ? <Alignment key={run.id} run={run} /> :
+      {active === 0 ? <Alignment key={run.id} run={run} current={current} report={report} /> :
         active === 1 ? <Efficiency runs={runs} /> : <Probes key={active} semantic={active === 3} />}
     </>
   )

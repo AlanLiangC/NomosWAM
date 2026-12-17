@@ -103,9 +103,13 @@ export function Viewer({
     [clock, setClock] = useState(0),
     [speed, setSpeed] = useState(1)
   const vids = useRef<(HTMLVideoElement | null)[]>([])
+  const [rank, setRank] = useState('0')
+  const ranks = [...new Set(Object.keys(job.live ?? {}).map((k) => k.split('-')[0]))].sort((a, b) => Number(a) - Number(b))
+  const channelRank = ranks.includes(rank) ? rank : ranks[0]
   const live = job.state === 'running' && !selected
   const active = live
-    ? Object.values(job.live || {}).sort((a, b) => (b.published || 0) - (a.published || 0))[0]
+    ? Object.entries(job.live || {}).filter(([k]) => k.startsWith(channelRank + '-'))
+      .map(([, ep]) => ep).sort((a, b) => (b.published || 0) - (a.published || 0))[0]
     : undefined
   const ref = selected || active || rows[0]
   const suite = ref?.suite || job.cases[0][0],
@@ -128,6 +132,7 @@ export function Viewer({
   }, [missingArm, ref?.id, job.done])
   const eps = arms.map(
     (arm) =>
+      (selected?.job === job.id && selected.arm === arm ? selected : undefined) ||
       rows.find((r) => r.arm === arm && match(r)) ||
       (other?.job === job.id && other.arm === arm && match(other) ? other : undefined),
   )
@@ -176,6 +181,11 @@ export function Viewer({
             <span className="tag">
               {benchLabel[job.benchmark]} · {suiteName[suite]}
             </span>
+            {live && ranks.length > 1 && (
+              <select aria-label="直播通道" value={channelRank} onChange={(e) => setRank(e.target.value)}>
+                {ranks.map((r) => <option key={r} value={r}>GPU {r}</option>)}
+              </select>
+            )}
             <small>
               {task}　/　回合 {(ref?.trial || 0) + 1}　/　种子 {ref?.scene_seed ?? job.seed}
             </small>

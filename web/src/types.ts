@@ -68,7 +68,9 @@ export type Pair = {
   p95_ratio?: number
   meets_targets?: boolean
 }
+type Count = { n: number; successes: number }
 export type Report = {
+  covered?: Count & { rounds: number; suites: Record<string, Count> }
   matched?: {
     matched_scenes: number
     excluded_scenes: number
@@ -152,6 +154,7 @@ export type Run = {
   spacing?: number
   execution?: "chunk" | "overlap"
   episodes_per_task?: number
+  full?: Record<string, string>
   status?: { state: string; job?: string }
   benchmark: Bench
   seed: number
@@ -167,6 +170,14 @@ export type Snapshot = {
   models: Model[]
   active?: { state: string; experiment: string }
 }
+export function selectedRun(runs: Run[], name: string, checkpoint?: string) {
+  return runs.find((r) => r.id === name)
+    ?? runs.find((r) => checkpoint?.startsWith(r.id + '-s'))
+    ?? runs.find((r) => ['training', 'validating', 'evaluating'].includes(r.status?.state ?? ''))
+    ?? runs.find((r) => r.protocol === 'robotwin-wam-v3' && r.full)
+    ?? runs.find((r) => r.execution === 'overlap')
+    ?? runs[0]
+}
 export const benchLabel = { libero: 'LIBERO', robotwin: 'RoboTwin' }
 export const suiteName: Record<string, string> = {
   libero_spatial: 'Spatial',
@@ -178,7 +189,7 @@ export const suiteName: Record<string, string> = {
 }
 export const status: Record<string, string> = {
   completed: '已完成',
-  trained: '短训完成',
+  trained: '训练完成',
   running: '运行中',
   queued: '排队中',
   failed: '出错',

@@ -25,6 +25,12 @@ def devices():
     return [x.strip() for x in visible.split(",") if x.strip() and x != "-1"]
 
 
+def robotwin_lanes(wam_policies):
+    # Leave space for the text encoder and renderer on the 48 GiB cards.
+    lanes = EVAL["robotwin"]["envs_per_gpu"]
+    return min(lanes, 3 - wam_policies) if wam_policies else lanes
+
+
 def signal_training():
     f = RUNS / "active.json"
     try:
@@ -138,7 +144,9 @@ def run(jid, stop=None):
             if fast:
                 report.update(
                     video_stride=job.get("video_stride", 1),
-                    envs_per_gpu=EVAL["robotwin"]["envs_per_gpu"],
+                    envs_per_gpu=robotwin_lanes(
+                        sum("wam_policy" in models[c][0] for c in job["checkpoints"])
+                    ),
                 )
         if fast and job["benchmark"] == "libero":
             report["envs_per_gpu"] = EVAL["libero"]["envs_per_gpu"]

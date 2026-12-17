@@ -1,4 +1,3 @@
-import { suiteResults } from './types'
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -31,9 +30,11 @@ import {
   pct,
   Report,
   Run,
+  selectedRun,
   Snapshot,
   status,
   suiteName,
+  suiteResults,
   time,
   title,
 } from './types'
@@ -43,6 +44,16 @@ import { Chart, Viewer } from './Viewer'
 import './style.css'
 
 const pages = ['在线评测', '训练监控', '实验对比', '轨迹浏览', '模型管理', '研究验证']
+const views = ['live', 'training', 'report', 'traces', 'models', 'research']
+const initial = new URLSearchParams(window.location.search)
+function taskLabel(j: Job) {
+  if (j.cases.length === 1) return j.cases[0][1]
+  const tasks = new Set(j.cases.map(([, task]) => task)).size
+  const scenes = new Set(j.cases.map(([suite]) => suite)).size
+  if (j.benchmark === 'robotwin' && scenes > 1 && tasks * scenes === j.cases.length)
+    return tasks + ' 项 × ' + scenes + ' 场景'
+  return j.cases.length + ' 项'
+}
 const icons = [MonitorPlay, Activity, ChartNoAxesCombined, Route, Boxes, FlaskConical]
 const empty: Snapshot = { jobs: [], models: [], runs: [] }
 const state = (key: string) => (
@@ -63,10 +74,10 @@ function Stats({ rows }: { rows: [string, string][] }) {
     </div>
   )
 }
-function Training({ runs }: { runs: Run[] }) {
+function Training({ runs, checkpoint }: { runs: Run[]; checkpoint?: string }) {
   const [name, pick] = useState(''),
     [data, set] = useState<Metric[]>([])
-  const run = runs.find((r) => r.id === name) || runs.find((r) => ['training', 'validating', 'evaluating'].includes(r.status?.state ?? '')) || runs.find((r) => r.execution === 'overlap') || runs[0],
+  const run = selectedRun(runs, name, checkpoint),
     m = run?.latest
   useEffect(() => {
     if (run) api<Metric[]>('experiments/' + run.id + '/metrics').then(set)
@@ -126,11 +137,12 @@ function Training({ runs }: { runs: Run[] }) {
       {effect && m && (
         <section className="panel">
           <h3>语义对齐 · 哪些动作差异需要纠正？</h3>
+          {run.protocol === 'robotwin-wam-v3' && <p>RoboTwin 双臂 · 三相机 FastWAM · 预测 32 步，执行前 24 步后重新观察。语义评分使用这 24 步带来的视觉变化。</p>}
           {run.benchmark === 'robotwin' && run.spacing && <p>
             RoboTwin 双臂 · {run.action_mode === 'relative' ? '相对起点的关节位移' : '绝对关节位置'} · 10 个预测点覆盖 {run.spacing * 10} 步 · 两个夹爪连续控制{run.execution === 'overlap' && ' · 每 10 步更新并交接计划'}
           </p>}
           <p>
-            每个起点检查 {m.candidates} 个候选。预测效果得分比示范低超过 {run.tolerance} 才触发语义纠正，本区间触发比例为 {pct(m.semantic_active)}。
+            每个起点检查 {m.candidates ?? 1} 个候选。预测效果得分比示范低超过 {run.tolerance} 才触发语义纠正，本区间触发比例为 {pct(m.semantic_active)}。
             达标的候选都没有额外语义损失，动作模仿仍然生效。语义损失权重为 {m.semantic_weight}。
           </p>
         </section>
@@ -202,17 +214,34 @@ function Training({ runs }: { runs: Run[] }) {
 }
 function Comparison({ r, job }: { r: Report; job: Job }) {
   const p = r.paired
+  const covered = r.covered
+  const fraction = (result: { n: number; successes: number }) =>
+    result.n ? pct(result.successes / result.n) + ' · ' + result.successes + '/' + result.n : '—'
   const checks = r.matched ? [{ title: '同场景放碗', check: r.matched }]
     : Object.entries(r.models).flatMap(([arm, m]) => m.matched ? [{title: arm + ' · 同场景放碗', check: m.matched}] : [])
   const pp = (v: number | null) => (v == null ? '—' : num(v * 100, 1) + ' pp')
   return (
     <>
       {job.render_size && <p>双视角渲染 {job.render_size} × {job.render_size}　·　{job.state === 'completed' ? '评测完成' : '评测中途各任务进度不同，结果会随进度变化'}</p>}
+      {covered && job.state !== 'completed' && (
+        <section className="panel">
+          <h3>完整轮次 · 暂计</h3>
+          <p>从第一轮起，每轮须跑完 {job.cases.length} 个任务与场景组合才计入下列统计。其余已完成的回合可在下方查看。</p>
+          <Stats rows={[
+            ['连续完成轮次', covered.rounds + ' / ' + job.trials],
+            ['完整轮次成功率', fraction(covered)],
+            ['干净场景', fraction(covered.suites.demo_clean)],
+            ['随机场景', fraction(covered.suites.demo_randomized)],
+          ]} />
+        </section>
+      )}
       {job.checkpoints.length === 1 ? (
         <Stats
           rows={[
             [job.state === 'completed' && job.preset === 'full' ? '正式任务成功率' : '已测任务成功率', pct(r.models.A?.success)],
-            ['已完成回合', String(job.done)],
+            ['按任务重采样的 95% 区间', r.models.A?.ci?.[0] != null ? r.models.A.ci.map(pct).join(' 至 ') : '—'],
+            ['已完成回合', job.done + ' / ' + job.total],
+            ['已测任务与场景组合', r.tasks.length + ' / ' + job.cases.length],
             ['P95 延迟', num(r.models.A?.p95, 0) + ' ms'],
             ['评测 GPU 小时', num(r.gpu_hours, 3)],
           ]}
@@ -228,6 +257,8 @@ function Comparison({ r, job }: { r: Report; job: Job }) {
           ['评测 GPU 小时', num(r.gpu_hours, 3)],
         ]}
       />}
+      {job.benchmark === 'robotwin' && job.checkpoints.length === 1 && job.state !== 'completed' &&
+        <p>当前只统计已测部分。上方先对每个任务的已测场景取平均，再对任务等权平均。下方按场景统计实际成功局数。各任务进度不同，最终成绩以全部完成为准。</p>}
       {job.benchmark === 'robotwin' && job.checkpoints.length === 2 && job.state !== 'completed' &&
         <p>上方仅比较两边都已完成的相同开局。下方按各自已完成的回合统计，两边进度可能不同。</p>}
       {job.benchmark === 'robotwin' && <Stats rows={Object.keys(r.models).flatMap((arm): [string,string][] => [
@@ -294,11 +325,11 @@ function Comparison({ r, job }: { r: Report; job: Job }) {
 }
 
 function App() {
-  const [page, nav] = useState(0),
+  const [page, nav] = useState(() => Math.max(0, views.indexOf(initial.get('view') ?? 'live'))),
     [data, set] = useState(empty),
     [cat, catalog] = useState<Catalog>(),
     [online, connected] = useState(false)
-  const [id, pick] = useState(''),
+  const [id, pick] = useState(() => initial.get('job') ?? ''),
     [ed, show] = useState(false),
     [seedModel, init] = useState<Model>()
   const [filter, change] = useState('all'),
@@ -310,6 +341,13 @@ function App() {
   const job =
     data.jobs.find((j) => j.id === id) || data.jobs.find((j) => j.state === 'running') || data.jobs[0]
   const rows = episodes.rows.filter((r) => r.job === job?.id)
+  useEffect(() => {
+    if (!job) return
+    const location = new URL(window.location.href)
+    location.searchParams.set('job', job.id)
+    location.searchParams.set('view', views[page])
+    window.history.replaceState(null, '', location)
+  }, [job?.id, page])
   const refresh = () =>
     api<Catalog>('catalog')
       .then(catalog)
@@ -452,9 +490,9 @@ function App() {
           />
         )}
         {page === 1 ? (
-          <Training runs={data.runs} />
+          <Training runs={data.runs} checkpoint={job?.checkpoints[0]} />
         ) : page === 5 ? (
-          <Research runs={data.runs} />
+          <Research runs={data.runs} current={job} report={report} />
         ) : page === 4 ? (
           <div className="panel">
             <div className="row">
@@ -512,7 +550,7 @@ function App() {
               >
                 {data.jobs.map((j) => (
                   <option value={j.id} key={j.id}>
-                    {benchLabel[j.benchmark]} {j.render_size ? j.render_size + '²' : ''} · {j.cases[0][1]} · {time(j.created)} · {j.id.slice(0, 6)}
+                    {benchLabel[j.benchmark]} {j.render_size ? j.render_size + '²' : ''} · {taskLabel(j)} · {time(j.created)} · {j.id.slice(0, 6)}
                   </option>
                 ))}
               </select>
@@ -558,7 +596,7 @@ function App() {
                             <td>
                               <button className="link" onClick={() => switchJob(j.id)}>
                                 {benchLabel[j.benchmark]} ·{' '}
-                                {j.cases.length > 1 ? j.cases.length + ' 项' : j.cases[0][1]}
+                                {taskLabel(j)}
                               </button>
                               <small>　{j.preset}{j.render_size && ' · ' + j.render_size + '²'}</small>
                             </td>

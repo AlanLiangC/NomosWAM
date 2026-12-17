@@ -11,8 +11,51 @@ from nomoswam.data.samples import compose
 from nomoswam.evaluation import client, metrics, worker
 from nomoswam.evaluation.fast_libero import assignments, execute
 from nomoswam.evaluation.simulator import Libero
-from nomoswam.orchestration import store
+from nomoswam.orchestration import dispatch, store
 from nomoswam.semantic import feedback, frames, paired
+
+
+@pytest.mark.parametrize(
+    "bench,op,failure,restarts,success",
+    [
+        ("robotwin", "reset", "expert", 1, True),
+        ("robotwin", "reset", "persistent", 1, False),
+        ("robotwin", "reset", "unrelated", 0, False),
+        ("robotwin", "step", "expert", 0, False),
+        ("libero", "reset", "expert", 0, False),
+    ],
+)
+def test_expert_reset_retry_is_restricted_to_the_same_reservation(bench, op, failure, restarts, success):
+    sim = object.__new__(client.Simulator)
+    sim.benchmark = bench
+    calls = []
+    message = "in feasible_scene\nmat2quat\nLinAlgError: Eigenvalues did not converge"
+    if failure == "unrelated":
+        message = "LinAlgError: Eigenvalues did not converge"
+    request = {"task": "place_empty_cup", "scene_seed": 4300001}
+
+    def send(action, value):
+        calls.append((action, dict(value)))
+        if len(calls) == 1 or failure == "persistent":
+            return {"error": message}
+        return {"ok": True}
+
+    sim._request = send
+    sim.close = lambda: calls.append("close")
+    sim._start = lambda: calls.append("start")
+    if success:
+        assert sim.request(op, request) == {"ok": True, "expert_restarts": 1}
+    else:
+        with pytest.raises(RuntimeError, match="Eigenvalues"):
+            sim.request(op, request)
+    assert calls == [(op, request)] + ["close", "start", (op, request)] * restarts
+
+
+def test_wam_worker_and_report_reserve_renderer_space(monkeypatch):
+    monkeypatch.setitem(dispatch.EVAL["robotwin"], "envs_per_gpu", 3)
+    assert [dispatch.robotwin_lanes(n) for n in (0, 1, 2)] == [3, 2, 1]
+    monkeypatch.setitem(dispatch.EVAL["robotwin"], "envs_per_gpu", 1)
+    assert dispatch.robotwin_lanes(1) == 1
 
 
 def test_native_resolution_even_on_cache_hits(monkeypatch, tmp_path):

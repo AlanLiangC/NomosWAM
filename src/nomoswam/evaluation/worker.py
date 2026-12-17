@@ -43,6 +43,16 @@ class Policy:
         self.semantic = meta["variant"] == "Semantic"
         self.device = torch.device(device)
         if self.semantic:
+            if "wam_policy" in meta:
+                from nomoswam.semantic.rt_wam import LENGTH, REPLAN, Deployment
+
+                if self.bench != "robotwin":
+                    raise ValueError("Three-camera policy requires RoboTwin")
+                self.scorer = None
+                self.forecast, self.replan = LENGTH, REPLAN
+                self.wam = Deployment(self.device, meta, folder)
+                self.net, self.codec = self.wam.net, self.wam.codec
+                return
             from nomoswam.semantic.model import Policy as JointPolicy
 
             self.scorer = None
@@ -90,6 +100,8 @@ class Policy:
                 from nomoswam.semantic.rt_policy import predict
 
                 with _inference:
+                    if hasattr(self, "wam"):
+                        return self.wam(image, state, ctx, seed)
                     return predict(
                         self.net, self.codec, image, state, sentence(ctx), seed, self.device, history
                     )
@@ -264,6 +276,7 @@ def rollout(j, idx, c, sim, policy, text, rank, ref, *, preview=True):
         "trial": c["trial"],
         **identity,
         "reset_retries": retries,
+        "expert_restarts": obs.get("expert_restarts", 0),
         "limit": int(obs["limit"]),
         "fps": BENCH[bench]["fps"],
         "reset_s": time.monotonic() - started,
@@ -373,7 +386,8 @@ def main(jid, rank, world):
 
     policies = [Policy(reg[x], needs_gate(reg[x][0])) for x in j["checkpoints"]]
     semantic = all(p.semantic for p in policies)
-    encoder = Text("cuda" if semantic and j["benchmark"] == "robotwin" else "cpu")
+    two_wam = sum(hasattr(p, "wam") for p in policies) == 2
+    encoder = Text("cuda" if semantic and j["benchmark"] == "robotwin" and not two_wam else "cpu")
 
     @lru_cache(maxsize=64)
     def text(benchmark, instruction):

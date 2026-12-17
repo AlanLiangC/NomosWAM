@@ -42,6 +42,25 @@ def test_protocol(client):
     )
 
 
+def test_covered_rounds_wait_for_slow_tasks_and_keep_failures(client):
+    job = store.submit(["rt"], preset="full")
+    assert store.claim(job["id"])
+    rows = [
+        {"suite": s, "task": t, "arm": "A", "trial": i, "success": s == "demo_clean"}
+        for i in range(3)
+        for s, t in job["cases"]
+    ]
+    last = len(job["cases"]) - 1
+    assert reports.covered_rounds(job, rows[1:])["n"] == 0
+    assert reports.covered_rounds(job, rows[:100] + rows[101:])["rounds"] == 1
+    assert reports.covered_rounds(job, rows)["successes"] == 150
+    for i, row in enumerate(rows[: last + 2]):
+        store.record(job["id"], i, dict(row, id=f"row-{i}"))
+    data = client.get("/api/comparisons/" + job["id"]).json()["covered"]
+    assert (data["rounds"], data["n"], data["successes"]) == (1, 100, 50)
+    assert data["suites"]["demo_randomized"] == {"successes": 0, "n": 50}
+
+
 def test_recovery_and_streaming(client, tmp_path):
     j = store.submit(["one"], selected=["libero_spatial/0"], trials=2)
     jid = j["id"]

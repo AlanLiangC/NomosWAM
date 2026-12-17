@@ -39,6 +39,13 @@ def missing(bench, suites=None):
 
 class Simulator:
     def __init__(self, bench, suites=None, *, gpu=None):
+        self.benchmark = bench
+        self.suites = suites
+        self.gpu = gpu
+        self._start()
+
+    def _start(self):
+        bench, suites, gpu = self.benchmark, self.suites, self.gpu
         exe, root = paths(bench)
         problems = missing(bench, suites)
         if problems:
@@ -79,13 +86,32 @@ class Simulator:
         child.close()
 
     def request(self, op, value):
+        result = self._request(op, value)
+        # The RoboTwin expert occasionally produces a degenerate orientation
+        # during seed selection. Retry exactly the same reservation in a fresh
+        # process, once. Never retry policy actions or change the episode seed.
+        err = result.get("error", "")
+        if (
+            op == "reset"
+            and self.benchmark == "robotwin"
+            and "in feasible_scene" in err
+            and "mat2quat" in err
+            and "LinAlgError: Eigenvalues did not converge" in err
+        ):
+            print("Restarting expert reset", value["task"], value["scene_seed"], flush=True)
+            self.close()
+            self._start()
+            result = self._request(op, value)
+            result["expert_restarts"] = 1
+        if "error" in result:
+            raise RuntimeError(result["error"])
+        return result
+
+    def _request(self, op, value):
         self.channel.send((op, value))
         if not self.channel.poll(600 if op == "reset" else 120):
             raise TimeoutError(f"Simulator {op} timed out")
-        r = self.channel.recv()
-        if "error" in r:
-            raise RuntimeError(r["error"])
-        return r
+        return self.channel.recv()
 
     def close(self):
         if self.proc.poll() is None:
