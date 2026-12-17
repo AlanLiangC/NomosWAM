@@ -1,10 +1,12 @@
 # Semantic Alignment 的实现与验证
 
-[动机](motivation.md) · [实测结果](results.md) · [存储路径](storage.md)
+[动机](motivation.md) · [RoboTwin 双臂训练与评测](robotwin.md) · [实测结果](results.md) · [存储路径](storage.md)
 
 本项目的主线是一个端到端训练任务。策略提出两个候选动作块，世界模型预测局部后果，指令方向网络给出当前要推进的变化。三个模块从同一批带动作标注的示范中联合学习。训练结束后导出一个策略，闭环执行时只需要当前观测、本体状态、指令特征和采样噪声。
 
 ## 1. 从一个训练窗口看数据流
+
+以下用 LIBERO 的 20 Hz 控制举例。RoboTwin 沿用同样的十个预测点，输入、输出和动作时间间隔见[双臂适配](robotwin.md)。
 
 假设在时刻 $t$ 看见机械臂即将抓碗。记当前状态为 $z$，指令为 $c$，示范接下来 10 步的动作为 $A$。记半秒后真实观测编码出的状态为 $z^+$。
 
@@ -151,3 +153,22 @@ npm --prefix web run build
 ```
 
 原始设置见 [10 项任务对照](../configs/experiment/quick_effect.yaml)和 [40 项任务对照](../configs/experiment/quick_effect_r2.yaml)。复跑入口为 `python scripts/screen_effect.py quick_effect` 和 `python scripts/screen_effect.py quick_effect_r2`。同一开局需匹配物理状态、布局、首帧和噪声。数据存在时复用已有结果。各项分母、配对变化和不确定性见[实验结果](results.md)。
+
+## RoboTwin 续训与配对评测
+
+首轮全量权重已存在时运行下列命令。新环境需要先按[双臂训练流程](robotwin.md)准备首轮模型和数据。判断门槛、失败开局和逐项结果都记录在该文档中。
+
+```bash
+source scripts/storage_env.sh
+source .venv/bin/activate
+bash scripts/retrain_robotwin.sh
+```
+
+1. 首轮最终 EMA 在 48 个开发集开局中建立参照，保留初始物理状态摘要、场景种子、指令和任务限制。完整回合可直接复用。
+2. 8 卡在每任务 128 条轨迹上短训 3 轮。部署每次预测 20 步，执行 10 步，重叠区间逐渐增加新计划的权重。单独用首轮模型跑同一控制器，检查训练与部署各自的影响。
+3. [启动器](../src/nomoswam/semantic/launch.py)逐局核对配对结果和最终 EMA 来源。相对原策略净胜至少 3 局，且干净、随机化任一组最多净退 1 局，才允许启动全量续训。全量从首轮最终 EMA 开始，用全部 27,250 条轨迹，8 卡总批量 256，5 轮共 21,605 步。视觉骨干峰值学习率为 $8\times10^{-6}$，其他参数为 $5\times10^{-5}$，预热 300 步。只用最后一步 EMA。
+4. 在 250 条留出轨迹上检查导出与误差。再用正式种子 42 做 A/B 仿真，A 为首轮原版，B 为续训策略。两种环境各 50 项，每项 100 对。每对共用专家接受的开局、指令和初始状态。每次执行仍然调用原生控制和任务成功判定。中断时重跑同一命令，已完成的回合不重跑。
+
+`runs/experiments/robotwin-recovery-seed42/` 中的 `latest.json`、`progress.json`、`heldout.json`、`full.json` 和 `status.json` 分别记录训练速度、断点、离线验证、正式任务编号和运行状态。查看运行中的配对差值时，以 A/B 均已完成的相同开局为准。
+
+正式评测运行中，用 `python scripts/report_robotwin.py --watch` 分开检查干净和随机化场景，另列出短测覆盖的 12 项和其余 38 项。首轮发现两组方向相反，后续候选增加[覆盖全部 50 项的快速验证](robotwin.md#后续方案的全任务快速验证)。用独立开发集种子 1850 分别比较执行方式、短训权重与全量权重，保持正式种子 42 的评测计划不变。

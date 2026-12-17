@@ -68,7 +68,7 @@ def run(jid, stop=None):
         world = min(len(cards), len(job["cases"]) * job["trials"])
         models = store.models()
         fast = all(models[c][0].get("variant") == "Semantic" for c in job["checkpoints"])
-        if fast:
+        if fast and job["benchmark"] == "libero":
             from nomoswam.semantic.frames import check_protocol
 
             check_protocol()
@@ -124,7 +124,23 @@ def run(jid, stop=None):
             report.update(render_size=job["render_size"], video_stride=job["video_stride"])
         if len(job["checkpoints"]) == 2 and report["paired"]["count"] * 2 != current["total"]:
             raise RuntimeError("Incomplete A/B pairs")
-        if fast:
+        if job["benchmark"] == "robotwin":
+            from nomoswam.evaluation.metrics import task_rate
+
+            for arm, stats in report["models"].items():
+                stats["suites"] = {}
+                for suite in sorted({s for s, _ in job["cases"]}):
+                    group = [r for r in rows if r["suite"] == suite and r["arm"] == arm]
+                    stats["suites"][suite] = {
+                        **task_rate(group, "success"),
+                        "successes": sum(int(r["success"]) for r in group),
+                    }
+            if fast:
+                report.update(
+                    video_stride=job.get("video_stride", 1),
+                    envs_per_gpu=EVAL["robotwin"]["envs_per_gpu"],
+                )
+        if fast and job["benchmark"] == "libero":
             report["envs_per_gpu"] = EVAL["libero"]["envs_per_gpu"]
             if job["preset"] == "full" and len(job["checkpoints"]) == 2:
                 from nomoswam.semantic.paired import SCENES, summary

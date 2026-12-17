@@ -1,0 +1,26 @@
+name: robotwin-semantic-effect-seed42
+benchmark: robotwin
+seed: 42
+gpus: 8
+batch: 256
+epochs: 20
+warmup: 1800
+lr: 0.0003
+vision_lr: 0.00003
+ema: 0.99
+endpoint: true
+proprio: 4.0
+balanced: true
+semantic: 0.05
+tolerance: 0.025
+candidates: 2
+log_every: 50
+save_every: 2000
+screen:
+  tasks: [click_bell, lift_pot, press_stapler, pick_dual_bottles, place_a2b_left, place_a2b_right, turn_switch, adjust_bottle]
+  episodes: 64
+  steps: 4200
+  batch: 32
+  warmup: 240
+  seeds: [42, 73]
+  trials: 1

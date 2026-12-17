@@ -64,7 +64,7 @@ def checkpoint(folder, cfg, doc, step, total, net, optimizer, export, *, ema=Non
             created=time.time(),
             validation={},
             smoke=False,
-            benchmark="libero",
+            benchmark=cfg.get("benchmark", "libero"),
             percent=100,
             stats=doc["stats"],
             manifest=doc["hash"],
@@ -72,6 +72,13 @@ def checkpoint(folder, cfg, doc, step, total, net, optimizer, export, *, ema=Non
         )
         if ema is not None:
             meta["effect_policy"] = {"endpoint": cfg["endpoint"], "proprio": cfg["proprio"]}
+            if meta["benchmark"] == "robotwin":
+                meta["effect_policy"]["benchmark"] = "robotwin"
+                if cfg.get("execution"):
+                    meta["execution"] = cfg["execution"]
+                if cfg.get("motion"):
+                    meta["effect_policy"]["motion"] = True
+                meta["joint_codec"] = {"mode": cfg["action_mode"], "spacing": cfg["spacing"]}
         save(out / "policy.pt", (ema if ema is not None else net).policy.state_dict())
         atomic(out / "meta.json", meta)
     atomic(folder / "progress.json", meta)

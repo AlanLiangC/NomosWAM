@@ -1,3 +1,4 @@
+import { suiteResults } from './types'
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -65,7 +66,7 @@ function Stats({ rows }: { rows: [string, string][] }) {
 function Training({ runs }: { runs: Run[] }) {
   const [name, pick] = useState(''),
     [data, set] = useState<Metric[]>([])
-  const run = runs.find((r) => r.id === name) || runs.find((r) => r.status?.state === 'training') || runs[0],
+  const run = runs.find((r) => r.id === name) || runs.find((r) => ['training', 'validating', 'evaluating'].includes(r.status?.state ?? '')) || runs.find((r) => r.execution === 'overlap') || runs[0],
     m = run?.latest
   useEffect(() => {
     if (run) api<Metric[]>('experiments/' + run.id + '/metrics').then(set)
@@ -125,6 +126,9 @@ function Training({ runs }: { runs: Run[] }) {
       {effect && m && (
         <section className="panel">
           <h3>语义对齐 · 哪些动作差异需要纠正？</h3>
+          {run.benchmark === 'robotwin' && run.spacing && <p>
+            RoboTwin 双臂 · {run.action_mode === 'relative' ? '相对起点的关节位移' : '绝对关节位置'} · 10 个预测点覆盖 {run.spacing * 10} 步 · 两个夹爪连续控制{run.execution === 'overlap' && ' · 每 10 步更新并交接计划'}
+          </p>}
           <p>
             每个起点检查 {m.candidates} 个候选。预测效果得分比示范低超过 {run.tolerance} 才触发语义纠正，本区间触发比例为 {pct(m.semantic_active)}。
             达标的候选都没有额外语义损失，动作模仿仍然生效。语义损失权重为 {m.semantic_weight}。
@@ -224,6 +228,12 @@ function Comparison({ r, job }: { r: Report; job: Job }) {
           ['评测 GPU 小时', num(r.gpu_hours, 3)],
         ]}
       />}
+      {job.benchmark === 'robotwin' && job.checkpoints.length === 2 && job.state !== 'completed' &&
+        <p>上方仅比较两边都已完成的相同开局。下方按各自已完成的回合统计，两边进度可能不同。</p>}
+      {job.benchmark === 'robotwin' && <Stats rows={Object.keys(r.models).flatMap((arm): [string,string][] => [
+        [arm + ' · 干净场景已测回合', suiteResults(r, 'demo_clean', arm)],
+        [arm + ' · 随机场景已测回合', suiteResults(r, 'demo_randomized', arm)],
+      ])} />}
       {checks.map(({title,check}) => (
         <section className="panel" key={title}>
           <h3>{title} · 独立统计</h3>

@@ -1,11 +1,11 @@
-"""LIBERO decision chunks with complete control traces and timed video samples."""
+"""Semantic policy decision chunks with complete control traces and timed video samples."""
 
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing
 from fractions import Fraction
 from queue import Empty, Queue
-from threading import Event
+from threading import Event, Lock
 from time import monotonic
 
 import av
@@ -21,10 +21,10 @@ from nomoswam.semantic.frames import HORIZON
 class Recorder:
     """Each video timestamp is the actual simulator tick, including early success."""
 
-    def __init__(self, folder, fps, stride):
+    def __init__(self, folder, fps, stride, bench="libero"):
         self.video = av.open(str(folder / "video.mp4"), "w", options={"movflags": "+faststart"})
         self.stream = self.video.add_stream("libx264", rate=Fraction(fps, stride))
-        self.stream.height, self.stream.width = BENCH["libero"]["size"]
+        self.stream.height, self.stream.width = BENCH[bench]["size"]
         self.stream.pix_fmt = "yuv420p"
         self.stream.thread_count = 1
         self.stream.options = {"preset": "veryfast", "crf": "17", "bf": "0"}
@@ -50,12 +50,18 @@ class Recorder:
 
 def execute(sim, policy, ctx, obs, ep, folder, stride, preview):
     """Run every action and retain every proprioceptive sample. Thin video only."""
-    if EVAL["libero"]["replan"] != HORIZON or stride < 1 or HORIZON % stride:
+    bench = getattr(policy, "bench", "libero")
+    rt = bench == "robotwin"
+    forecast = HORIZON * policy.codec.spacing if rt else EVAL["libero"]["replan"]
+    blend = rt and getattr(policy, "execution", "chunk") == "overlap"
+    horizon = 10 if blend else forecast
+    previous = None
+    if (not rt and horizon != HORIZON) or stride < 1 or horizon % stride:
         raise ValueError("Camera recording interval must divide the policy horizon")
     actions, states, latency = [], [obs["state"].tolist()], []
     last = 0
-    with closing(Recorder(folder, ep["fps"], stride)) as video:
-        image = compose(obs["images"], "libero")
+    with closing(Recorder(folder, ep["fps"], stride, bench)) as video:
+        image = compose(obs["images"], bench)
         video.write(image, 0)
         while len(actions) < ep["limit"]:
             step = len(actions)
@@ -63,17 +69,28 @@ def execute(sim, policy, ctx, obs, ep, folder, stride, preview):
                 preview(image, {**ep, "step": step, "latency": latency[-1:]})
                 last = monotonic()
             start = monotonic()
-            chunk = policy(image, obs["state"], ctx, ep["scene_seed"] + step)
+            kw = (
+                {"history": states}
+                if rt and getattr(getattr(policy, "net", None), "motion", None) is not None
+                else {}
+            )
+            chunk = policy(
+                obs["images"] if rt else image, obs["state"], ctx, ep["scene_seed"] + step, **kw
+            )
             latency.append(round(1000 * (monotonic() - start), 3))
-            if chunk.shape != (HORIZON, 7) or not np.isfinite(chunk).all():
+            if chunk.shape != (forecast, BENCH[bench]["action_dim"]) or not np.isfinite(chunk).all():
                 raise ValueError("Invalid action chunk")
+            if blend:
+                from nomoswam.semantic.rt_policy import overlapping
+
+                chunk, previous = overlapping(chunk, previous), chunk
             command = chunk[: ep["limit"] - step]
             obs = sim.request("advance", {"actions": command, "stride": stride})
             n = obs["executed"]
             if (
                 not 0 < n <= len(command)
                 or (n < len(command) and not obs["done"])
-                or obs["states"].shape != (n, 8)
+                or obs["states"].shape != (n, BENCH[bench]["state_dim"])
                 or len(obs["frames"]) != (n + stride - 1) // stride
                 or not np.isfinite(obs["states"]).all()
             ):
@@ -81,10 +98,19 @@ def execute(sim, policy, ctx, obs, ep, folder, stride, preview):
             actions.extend(command[:n].tolist())
             states.extend(obs["states"].tolist())
             for offset, frames in enumerate(obs["frames"], 1):
-                image = compose(frames, "libero")
+                image = compose(frames, bench)
                 video.write(image, step + min(offset * stride, n))
             if obs["done"]:
                 break
+    if rt:
+        if not obs["done"] or (not obs["success"] and len(actions) != ep["limit"]):
+            raise ValueError("RoboTwin terminated outside its protocol")
+        ep.update(
+            action_mode=policy.codec.mode,
+            spacing=policy.codec.spacing,
+            replan=horizon,
+            execution="overlap" if blend else "chunk",
+        )
     ep["video_stride"] = stride
     return obs, states, actions, latency, video.steps
 
@@ -93,6 +119,19 @@ def assignments(job, rank, world, completed):
     """Keep A/B on the same lane. Group trials for simulator reuse, long tasks first."""
     n = len(job["checkpoints"])
     pending = defaultdict(list)
+    if job.get("benchmark") == "robotwin" and job["preset"] == "full":
+        # A complete round covers both suites before repeating any task. Rotate
+        # ownership by trial so that all ranks get every task over a full run.
+        # Keep original job indices for retries, artifact paths and A/B pairing.
+        cases = sorted(enumerate(job["cases"]), key=lambda x: (x[1][1], x[1][0]))
+        return [
+            [i]
+            for trial in range(job["trials"])
+            for order, (case, _) in enumerate(cases)
+            if (order + trial) % world == rank
+            for i in [case * job["trials"] + trial]
+            if any(f"{job['id']}-{i * n + side:05d}" not in completed for side in range(n))
+        ]
     for i in range(rank, len(job["cases"]) * job["trials"], world):
         if any(f"{job['id']}-{i * n + side:05d}" not in completed for side in range(n)):
             pending[i // job["trials"]].append(i)
@@ -101,14 +140,15 @@ def assignments(job, rank, world, completed):
 
 
 def parallel(job, rank, world, completed, policies, text, evaluate, initial):
-    """One policy copy per GPU, multiple independent MuJoCo processes feeding it."""
+    """One policy copy per GPU, multiple independent simulator processes feeding it."""
     from nomoswam.semantic.paired import run_checks
 
     groups = assignments(job, rank, world, completed)
-    checks = job["preset"] == "full" and (job["auto"] or len(policies) == 2)
+    bench = job["benchmark"]
+    checks = bench == "libero" and job["preset"] == "full" and (job["auto"] or len(policies) == 2)
     if not groups and not checks:
         return
-    lanes = min(EVAL["libero"]["envs_per_gpu"], max(1, sum(map(len, groups))))
+    lanes = min(EVAL[bench]["envs_per_gpu"], max(1, sum(map(len, groups))))
     if len(groups) < lanes:
         # A web request can select just one task with many trials.
         groups = [[i] for group in groups for i in group]
@@ -119,11 +159,13 @@ def parallel(job, rank, world, completed, policies, text, evaluate, initial):
         for arm in range(len(policies)):
             work.put(arm)
     failed = Event()
+    recycle = Lock()
     torch.cuda.synchronize()
 
     def lane(number):
         try:
-            with closing(Simulator("libero")) as sim:
+            with ExitStack() as scope:
+                sim = scope.enter_context(closing(Simulator(bench)))
                 while not failed.is_set():
                     try:
                         item = work.get_nowait()
@@ -145,6 +187,16 @@ def parallel(job, rank, world, completed, policies, text, evaluate, initial):
                             if failed.is_set():
                                 break
                             evaluate(sim, i, number == 0)
+                            # A single evaluate() finishes both policies on this seed.
+                            # SAPIEN's renderer retains assets across unrelated scenes.
+                            # Release one child at a time without reloading the policies.
+                            if bench == "robotwin" and not work.empty() and not failed.is_set():
+                                with recycle:
+                                    free, total = torch.cuda.mem_get_info()
+                                    if free < total // 5:
+                                        print(f"Recycle simulator {number} at {free >> 20} MiB free")
+                                        scope.close()
+                                        sim = scope.enter_context(closing(Simulator(bench)))
         except BaseException:
             failed.set()
             raise

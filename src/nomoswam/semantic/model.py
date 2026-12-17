@@ -49,7 +49,7 @@ def mlp(inputs, outputs, width, layers):
 
 
 class Policy(nn.Module):
-    def __init__(self, pretrained=False, centered=False):
+    def __init__(self, pretrained=False, centered=False, *, state_size=STATE, action_dim=7):
         super().__init__()
         base = resnet18(weights=ResNet18_Weights.DEFAULT if pretrained else None)
         self.backbone = nn.Sequential(*list(base.children())[:-2])
@@ -62,7 +62,9 @@ class Policy(nn.Module):
             nn.LayerNorm(256),
         )
         self.language = Language(centered)
-        self.flow = mlp(STATE + 256 + ACTIONS + 64, ACTIONS, 1024, 4)
+        self.action_dim = action_dim
+        self.actions = HORIZON * action_dim
+        self.flow = mlp(state_size + 256 + self.actions + 64, self.actions, 1024, 4)
         self.register_buffer("mean", torch.tensor([0.485, 0.456, 0.406]) * 255)
         self.register_buffer("std", torch.tensor([0.229, 0.224, 0.225]) * 255)
         self.register_buffer("freq", torch.logspace(0, 2, 32) * math.pi)
@@ -108,10 +110,11 @@ class Policy(nn.Module):
 class Dynamics(nn.Module):
     """One language-blind transition, shared across the five consecutive action pairs."""
 
-    def __init__(self):
+    def __init__(self, state_size=STATE, action_dim=7):
         super().__init__()
-        self.controls = nn.Linear(14, 128)
-        self.transition = mlp(STATE + 128, STATE, 1024, 3)
+        self.pair_size = 2 * action_dim
+        self.controls = nn.Linear(self.pair_size, 128)
+        self.transition = mlp(state_size + 128, state_size, 1024, 3)
 
     def forward(self, state, action, executed=None):
         # A missing second control is distinct from a real command (gripper is +/-1).
@@ -120,7 +123,7 @@ class Dynamics(nn.Module):
             valid = torch.arange(HORIZON, device=action.device) < executed[:, None]
             action = torch.where(valid[..., None], action, 0.0)
             lengths = valid.view(-1, HORIZON // 2, 2).sum(2).float()
-        for i, controls in enumerate(action.reshape(len(state), HORIZON // 2, 14).unbind(1)):
+        for i, controls in enumerate(action.reshape(len(state), HORIZON // 2, self.pair_size).unbind(1)):
             change = self.transition(torch.cat((state, self.controls(controls)), -1))
             stride = 2 if executed is None else lengths[:, i : i + 1]
             state = state + change.float() * (stride / HORIZON)

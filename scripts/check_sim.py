@@ -43,7 +43,14 @@ def check(bench, all_tasks, suites):
                         if result["done"]:
                             break
                 else:
-                    result = sim.request("step", obs["state"])
+                    actions = np.tile(obs["state"], (20, 1))
+                    actions[:, [0, 7]] += np.linspace(0.0, 0.04, 20)[:, None]
+                    reference = []
+                    for action in actions:
+                        result = sim.request("step", action)
+                        reference.append(result["state"])
+                        if result["done"]:
+                            break
                 assert np.isfinite(result["state"]).all()
                 rep = sim.request(
                     "reset", {**c, "scene_seed": obs["scene_seed"], "fixed_prompt": obs["instruction"]}
@@ -59,7 +66,12 @@ def check(bench, all_tasks, suites):
                     )
                     np.testing.assert_array_equal(fast["states"], reference)
                     np.testing.assert_array_equal(fast["images"], result["images"])
-                    assert fast["success"] == result["success"] and fast["executed"] == len(reference)
+                else:
+                    fast = sim.request("advance", {"actions": actions, "stride": 10})
+                    np.testing.assert_allclose(fast["states"], reference, atol=1e-5)
+                    assert len(fast["frames"]) == (len(reference) + 9) // 10
+                    print("qpos control parity", task, suite, fast["executed"], flush=True)
+                assert fast["success"] == result["success"] and fast["executed"] == len(reference)
 
 
 if __name__ == "__main__":

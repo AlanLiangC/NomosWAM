@@ -14,24 +14,43 @@ from nomoswam.semantic.frames import prepare
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--experiment", choices=["semantic", "effect"], default="effect")
+    parser.add_argument(
+        "--experiment",
+        choices=["semantic", "effect", "robotwin_effect", "robotwin_pilot", "robotwin_recovery"],
+        default="effect",
+    )
     experiment = parser.parse_args().experiment
-    effect = experiment == "effect"
-    cfg = config("experiment/" + experiment)
+    rt = experiment.startswith("robotwin_")
+    pilot = experiment == "robotwin_pilot"
+    recovery = pilot or experiment == "robotwin_recovery"
+    effect = experiment != "semantic"
+    bench = "robotwin" if rt else "libero"
+    doc = load_manifest(bench, 100)
+    if rt:
+        from . import rt_config
+
+        cfg = rt_config.recovery_config(doc, pilot) if recovery else rt_config.selected_config(doc)
+    else:
+        cfg = config("experiment/" + experiment)
+    baseline = [cfg["init_from"]] if recovery and not pilot else []
     folder = RUNS / "experiments" / cfg["name"]
     folder.mkdir(exist_ok=True, parents=True)
-    doc = load_manifest("libero", 100)
     run = dict(
         cfg,
-        benchmark="libero",
+        benchmark=bench,
         variant="Semantic",
-        protocol="libero-effect-v4" if effect else "libero-joint-v3-reachability",
-        render_size=EVAL["libero"]["render_size"],
+        protocol=("robotwin-recovery-v2" if recovery else "robotwin-effect-v1")
+        if rt
+        else "libero-effect-v4"
+        if effect
+        else "libero-joint-v3-reachability",
         percent=100,
         manifest=doc["hash"],
         smoke=False,
     )
 
+    if not rt:
+        run["render_size"] = EVAL["libero"]["render_size"]
     if (folder / "config.json").exists():
         if read(folder / "config.json") != run:
             raise RuntimeError("Existing run with different config. Use a distinct run name")
@@ -42,7 +61,7 @@ def main():
                 job = store.job(jid)
                 if (
                     job["state"] != "completed"
-                    or job["checkpoints"] != [tag]
+                    or job["checkpoints"] != baseline + [tag]
                     or tag not in store.models()
                     or read(folder / "full.json").get(tag) != jid
                     or read(folder / "selection.json")["id"] != tag
@@ -68,7 +87,10 @@ def main():
         atomic(folder / "config.json", run)
         try:
             status("preparing")
-            prepare()
+            if not rt:
+                prepare()
+            elif not pilot:
+                rt_config.prepare(doc, cfg)
             status("training", stage=1)
             started = time.monotonic()
             try:
@@ -83,6 +105,13 @@ def main():
                         str(cfg["gpus"]),
                         "-m",
                         "nomoswam.semantic.effect_train" if effect else "nomoswam.semantic.train",
+                        *(
+                            ["--recovery", "pilot" if pilot else "full"]
+                            if recovery
+                            else ["--robotwin"]
+                            if rt
+                            else []
+                        ),
                     ],
                     check=True,
                 )
@@ -93,11 +122,43 @@ def main():
                 raise RuntimeError("Missing final checkpoint")
             selected = progress["id"]
             atomic(folder / "selection.json", {"id": selected})
+            if pilot:
+                status("trained", checkpoint=selected)
+                return
+            if rt:
+                status("validating", checkpoint=selected)
+                subprocess.run(
+                    [
+                        sys.executable,
+                        "-u",
+                        "-m",
+                        "nomoswam.semantic.rt_validation",
+                        "--full",
+                        *(["--recovery"] if recovery else []),
+                    ],
+                    check=True,
+                )
             ledger = folder / "full.json"
             if not ledger.exists():
-                job = store.submit([selected], preset="full", seed=cfg["seed"], auto=True)
+                job = store.submit(baseline + [selected], preset="full", seed=cfg["seed"], auto=True)
                 atomic(ledger, {selected: job["id"]})
             jid = read(ledger)[selected]
+            if rt:
+                expected = read(folder / "evaluation_plan.json")
+                job = store.job(jid)
+                if (
+                    job["checkpoints"] != baseline + [selected]
+                    or any(
+                        expected[k] != job[k]
+                        for k in ("total", "trials", "seed", "instruction", "preset", "benchmark")
+                    )
+                    or job["cases"] != [[s, t] for s in expected["suites"] for t in expected["tasks"]]
+                ):
+                    raise RuntimeError("Evaluation plan changed")
+            if baseline and store.job(jid)["state"] == "queued":
+                from .rt_pairs import reuse_original
+
+                reuse_original(store.job(jid))
             status("evaluating", job=jid)
             if store.job(jid)["state"] == "running":
                 store.recover()

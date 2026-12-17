@@ -132,6 +132,8 @@ def submit(
             render_size=EVAL[bench]["render_size"],
             video_stride=EVAL[bench]["full_video_stride"] if semantic and preset == "full" else 1,
         )
+    elif all(reg[c][0].get("variant") == "Semantic" for c in checkpoints):
+        config["video_stride"] = EVAL[bench]["full_video_stride"] if preset == "full" else 1
     jid = uuid.uuid4().hex[:16]
     with closing(db()) as con:
         con.execute(

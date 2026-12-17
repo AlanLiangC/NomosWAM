@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { FlaskConical, RefreshCw } from 'lucide-react'
-import { api, num, pct, Report, Run, suiteName, title } from './types'
+import { api, num, pct, Report, Run, suiteName, suiteResults, title } from './types'
 import { Chart } from './Viewer'
 
 type Axis = 'gpu_hours' | 'total_gpu_hours' | 'step' | 'windows'
@@ -496,26 +496,35 @@ function Alignment({ run }: { run: Run }) {
     }
     return () => { active = false }
   }, [job])
+  const rt = run.benchmark === 'robotwin'
+  const horizon = rt ? `接下来 ${10 * (run.spacing ?? 1)} 步` : '接下来半秒'
   const tolerance = run.tolerance!
   const threshold = 0.8 - tolerance
   const loss = Math.max(0, threshold - candidate / 1000)
   const check = report?.matched
-  const trials = report?.tasks.reduce((n, row) => n + row.n, 0)
-  const successes = report?.tasks.reduce((n, row) => n + Math.round(row.success * row.n), 0)
+  const arm = report?.models.B && run.execution === 'overlap' ? 'B' : 'A'
+  const rows = report?.tasks.filter((row) => row.arm === arm)
+  const trials = rows?.reduce((n, row) => n + row.n, 0)
+  const successes = rows?.reduce((n, row) => n + Math.round(row.success * row.n), 0)
   return (
     <>
       <section className="panel lab">
         <h2>语义对齐 · 哪些动作差异值得纠正？</h2>
-        <p>训练时，策略从同一起点提出 {run.latest?.candidates ?? '多个'} 个候选动作。世界模型预测接下来半秒会发生什么，再看这种变化和指令所需的方向有多一致。多个动作可以同时达标。</p>
+        <p>训练时，策略从同一起点提出 {run.latest?.candidates ?? '多个'} 个候选动作。世界模型预测{horizon}会发生什么，再看这种变化和指令所需的方向有多一致。多个动作可以同时达标。</p>
+        {run.execution === 'overlap' && <p>每 10 步重新观察，新旧计划逐步交接。正式对比中 A 为首轮模型，B 为本次续训模型。</p>}
+        {run.episodes_per_task && <p>开发集短训 · 每任务 {run.episodes_per_task} 条训练轨迹。短测结果单独统计。</p>}
         <small>{run.id}　·　训练至 {run.latest?.step.toLocaleString('zh-CN') ?? '—'} 步</small>
       </section>
       {error && <div className="notice">{error}</div>}
       <div className="stats">
-        <div><small>正式任务成功率</small><strong>{pct(report?.models.A?.success)}</strong>
+        <div><small>{run.execution === 'overlap' ? '正式任务成功率 · B' : '正式任务成功率'}</small><strong>{pct(report?.models[arm]?.success)}</strong>
           {trials != null && <small>{successes} / {trials} 局</small>}</div>
-        <div><small>固定开局与噪声，三条指令都成功</small>
+        {rt ? <div><small>RoboTwin · 分环境成功率</small>
+          <p>干净场景　{suiteResults(report, 'demo_clean', arm)}</p>
+          <p>随机场景　{suiteResults(report, 'demo_randomized', arm)}</p>
+        </div> : <div><small>固定开局与噪声，三条指令都成功</small>
           <strong>{check ? check.all_destinations + ' / ' + check.triples : '—'}</strong>
-          <small>额外场景，单独计分</small></div>
+          <small>额外场景，单独计分</small></div>}
         <div><small>最近训练区间触发语义纠正的候选</small>
           <strong>{pct(run.latest?.semantic_active)}</strong>
           <small>训练信号，和仿真成功率分开统计</small></div>
@@ -541,8 +550,8 @@ function Alignment({ run }: { run: Run }) {
 export function Research({ runs }: { runs: Run[] }) {
   const [page, jump] = useState(0)
   const [choice, select] = useState('')
-  const aligned = runs.filter((r) => r.protocol === 'libero-effect-v4' && r.tolerance != null)
-  const run = aligned.find((r) => r.id === choice) ?? aligned[0]
+  const aligned = runs.filter((r) => (r.protocol === 'libero-effect-v4' || r.protocol === 'robotwin-effect-v1' || r.protocol === 'robotwin-recovery-v2') && r.tolerance != null)
+  const run = aligned.find((r) => r.id === choice) ?? aligned.find((r) => ['training', 'validating', 'evaluating'].includes(r.status?.state ?? '')) ?? aligned.find((r) => r.execution === 'overlap') ?? aligned[0]
   const showOther = !run || runs.some((r) => !aligned.includes(r))
   const tabs = ['语义对齐', '训练效率', '世界模型', '语义等价性']
   const active = !run && page === 0 ? 1 : !showOther ? 0 : page

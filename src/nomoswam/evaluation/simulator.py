@@ -215,6 +215,10 @@ class Libero:
             self.env = None
 
 
+class UnreachableContact(Exception):
+    """The expert found no feasible pose before policy evaluation."""
+
+
 class RoboTwin:
     def __init__(self, root):
         os.chdir(root)
@@ -252,14 +256,64 @@ class RoboTwin:
         )
         return args
 
+    @staticmethod
+    def play_expert(env, task):
+        if task not in ("click_alarmclock", "put_bottles_dustbin"):
+            return env.play_once()
+        from unittest.mock import patch
+
+        if task == "put_bottles_dustbin":
+            # This expert indexes the next grasp even after a failed handoff.
+            # The native grasp_actor returns (None, []) when plan_success is false.
+            original = env.grasp_actor
+
+            def require_plan(*args, **kwargs):
+                if not env.plan_success:
+                    raise UnreachableContact("failed expert plan before bottle grasp")
+                return original(*args, **kwargs)
+
+            with patch.object(env, "grasp_actor", require_plan):
+                return env.play_once()
+
+        # The alarm clock expert slices the pose immediately. Other tasks
+        # handle an infeasible contact inside choose_grasp_pose.
+        grasp = env.get_grasp_pose
+
+        def require_pose(*args, **kwargs):
+            pose = grasp(*args, **kwargs)
+            if pose is None:
+                raise UnreachableContact("no feasible alarm clock contact")
+            return pose
+
+        with patch.object(env, "get_grasp_pose", require_pose):
+            return env.play_once()
+
+    @staticmethod
+    def setup_scene(env, trial, seed, args):
+        random.seed(seed)
+        if not args.get("domain_randomization", {}).get("cluttered_table"):
+            env.setup_demo(now_ep_num=trial, seed=seed, is_test=True, **args)
+            return
+
+        # RoboTwin offsets get_cluttered_table's mutable default lists in
+        # place. A bin task can otherwise shift all later tables on this lane.
+        from functools import partial
+        from unittest.mock import patch
+
+        fresh = partial(env.get_cluttered_table, xlim=[-0.59, 0.59], ylim=[-0.34, 0.34], zlim=[0.741])
+        with patch.object(env, "get_cluttered_table", fresh):
+            env.setup_demo(now_ep_num=trial, seed=seed, is_test=True, **args)
+
     def feasible_scene(self, env, trial, seed, args):
         """Search the reserved expert seeds once, before any policy has acted."""
         for candidate in range(seed, seed + 100):
             try:
-                random.seed(candidate)
-                env.setup_demo(now_ep_num=trial, seed=candidate, is_test=True, **args)
+                self.setup_scene(env, trial, candidate, args)
                 try:
-                    result = env.play_once()
+                    result = self.play_expert(env, args.get("task_name"))
+                except UnreachableContact as exc:
+                    print(f"Expert rejected seed {candidate}: {exc}", flush=True)
+                    continue
                 except AssertionError as exc:
                     # RoboTwin's choose_grasp_pose returns (None, None) when
                     # none of this object's contacts admits a grasp.
@@ -275,11 +329,32 @@ class RoboTwin:
                 env.close_env()
         raise RuntimeError("No expert-feasible RoboTwin seed in reserved interval")
 
+    @staticmethod
+    def init_success_state(env, task, module):
+        """Rebuild the native check_success inputs on every reset, including fixed replays."""
+        # The three vendor tasks only initialize these fields at the start of
+        # play_once. A paired policy may run in a fresh process without an expert.
+        if task == "open_laptop":
+            face = module.get_face_prod(env.laptop.get_pose().q, [1, 0, 0], [1, 0, 0])
+            env.arm_tag = module.ArmTag("left" if face > 0 else "right")
+        elif task in ("place_object_scale", "put_object_cabinet"):
+            pos = env.object.get_pose().p
+            env.arm_tag = module.ArmTag("right" if pos[0] > 0 else "left")
+            if task == "put_object_cabinet":
+                env.origin_z = pos[2]
+
     def reset(self, c):
-        self.close()
+        # All benchmark scenes have the same ALOHA embodiment. Keep the vendor
+        # planner alive like repeated setup_demo calls in the official evaluator.
+        robot = getattr(self.env, "robot", None)
+        if self.env is not None:
+            self.env.close_env(clear_cache=(c["trial"] % 5 == 0))
         task = c["task"]
-        cls = getattr(importlib.import_module(f"envs.{task}"), task)
+        module = importlib.import_module(f"envs.{task}")
+        cls = getattr(module, task)
         env = cls()
+        if robot is not None:
+            env.robot = robot
         self.env = env
         args = self.options(c)
         seed = c["scene_seed"]
@@ -291,8 +366,8 @@ class RoboTwin:
             np.random.seed(seed)
             descriptions = self.generate(task, [result["info"]], 100)
             instruction = str(np.random.choice(descriptions[0][c["instruction"]]))
-        random.seed(seed)
-        env.setup_demo(now_ep_num=c["trial"], seed=seed, is_test=True, **args)
+        self.setup_scene(env, c["trial"], seed, args)
+        self.init_success_state(env, task, module)
         env.set_instruction(instruction=instruction)
         poses = [np.r_[a.get_pose().p, a.get_pose().q] for a in env.scene.get_all_actors()]
         return dict(
@@ -317,6 +392,50 @@ class RoboTwin:
         success = bool(self.env.eval_success)
         return dict(
             **self.pack(), success=success, done=success or self.env.take_action_cnt >= self.env.step_lim
+        )
+
+    def advance(self, data):
+        # Actuate every command with the vendor TOPP and success check. Collect
+        # joint targets on every tick and render only at the requested boundaries.
+        commands, stride = data["actions"], data["stride"]
+        if stride < 1 or len(commands) < 1:
+            raise ValueError("Invalid RoboTwin chunk")
+        states, frames = [], []
+        env = self.env
+        for i, command in enumerate(commands, 1):
+            # TOPP can make many physics substeps. Between observations only
+            # camera poses are dirty. Retain every light update when animated.
+            render = env._update_render
+            if not env.crazy_random_light and not env.render_freq:
+                env._update_render = lambda render=render: render() if env.eval_success else None
+            try:
+                env.take_action(np.asarray(command), action_type="qpos")
+            finally:
+                env._update_render = render
+            success = bool(env.eval_success)
+            done = success or env.take_action_cnt >= env.step_lim
+            if done or i == len(commands) or i % stride == 0:
+                observation = self.pack()
+                frames.append(observation["images"])
+                states.append(observation["state"])
+            else:
+                robot = env.robot
+                states.append(
+                    np.asarray(
+                        robot.get_left_arm_jointState() + robot.get_right_arm_jointState(), np.float32
+                    )
+                )
+                if env.crazy_random_light:
+                    env._update_render()
+            if done:
+                break
+        return dict(
+            **observation,
+            states=np.stack(states),
+            frames=frames,
+            success=success,
+            done=done,
+            executed=len(states),
         )
 
     def progress(self, task):

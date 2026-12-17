@@ -85,6 +85,12 @@ export type Report = {
   suites: Record<string, Pair>
   gpu_hours?: number
 }
+export function suiteResults(report: Report | undefined, suite: string, arm = 'A') {
+  const rows = (report?.tasks ?? []).filter((r) => r.suite === suite && r.arm === arm)
+  const n = rows.reduce((sum, row) => sum + row.n, 0)
+  const wins = rows.reduce((sum, row) => sum + Math.round(row.success * row.n), 0)
+  return n ? `${pct(wins / n)} · ${wins}/${n}` : '—'
+}
 export type Metric = {
   step: number
   total: number
@@ -142,6 +148,10 @@ export type Run = {
   semantic_gate?: boolean
   semantic_check?: { step: number; rate: number | null; passed: boolean; n: number; tasks: number }
   tolerance?: number
+  action_mode?: "absolute" | "relative"
+  spacing?: number
+  execution?: "chunk" | "overlap"
+  episodes_per_task?: number
   status?: { state: string; job?: string }
   benchmark: Bench
   seed: number
@@ -168,6 +178,7 @@ export const suiteName: Record<string, string> = {
 }
 export const status: Record<string, string> = {
   completed: '已完成',
+  trained: '短训完成',
   running: '运行中',
   queued: '排队中',
   failed: '出错',
@@ -176,6 +187,7 @@ export const status: Record<string, string> = {
   paused: '已暂停',
   gate_failed: '未通过验证',
   smoke_completed: '冒烟完成',
+  validating: '留出集验证中',
   evaluating: '评测中',
   interrupted: '已中断',
   window: '评测窗口',

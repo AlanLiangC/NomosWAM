@@ -38,11 +38,14 @@ class Step:
 
 
 def optimizer_for(net, cfg):
-    vision, other = [], []
+    vision, other, motion = [], [], []
     for name, param in net.named_parameters():
-        (vision if name.startswith("policy.backbone.") else other).append(param)
+        if name.startswith("policy.motion."):
+            motion.append(param)
+        else:
+            (vision if name.startswith("policy.backbone.") else other).append(param)
     return torch.optim.AdamW(
-        [{"params": vision}, {"params": other}],
+        [{"params": vision}, {"params": other}] + ([{"params": motion}] if motion else []),
         lr=cfg["lr"],
         weight_decay=0.01,
         betas=(0.9, 0.99),
@@ -52,7 +55,7 @@ def optimizer_for(net, cfg):
 
 def schedule(optimizer, cfg, step, total):
     ratio = min(step / cfg["warmup"], 1.0) * (0.6 + 0.4 * math.cos(math.pi * step / total))
-    for group, key in zip(optimizer.param_groups, ("vision_lr", "lr")):
+    for group, key in zip(optimizer.param_groups, ("vision_lr", "lr", "motion_lr")):
         group["lr"] = cfg[key] * ratio
 
 
@@ -65,14 +68,14 @@ def smooth(ema, model, step, decay):
     torch._foreach_lerp_(dest, src, max(1.0 / step, 1.0 - decay))
 
 
-def trial(cfg, doc, episodes, device):
+def trial(cfg, doc, episodes, device, *, prepared=None):
     torch.manual_seed(cfg["seed"])
-    table = text_table(device)
+    table = text_table(device) if prepared is None else prepared[0]
     net = EffectModel(cfg, pretrained=True).to(device, memory_format=torch.channels_last)
-    net.center(table)
+    net.center(table if prepared is None else table[prepared[1].training_texts])
     ema = copy.deepcopy(net).requires_grad_(False).eval()
     optimizer = optimizer_for(net, cfg)
-    demos = Demonstrations(doc, episodes, device)
+    demos = Demonstrations(doc, episodes, device) if prepared is None else prepared[1]
     steps = cfg["steps"]
     batch = cfg["batch"]
     per_epoch = math.ceil(len(demos.start) / batch)
@@ -169,14 +172,30 @@ def full(cfg, rank, device):
 
     folder = RUNS / "experiments" / cfg["name"]
     resume = folder / "resume.pt"
-    doc = load_manifest("libero", 100)
+    rt = cfg.get("benchmark") == "robotwin"
+    doc = load_manifest(cfg.get("benchmark", "libero"), 100)
     batch = cfg["batch"] // cfg["gpus"]
-    shards, steps = partition(doc["train"], cfg["gpus"], batch)
+    if rt:
+        from . import rt_config, rt_data, rt_frames, rt_text
+
+        episodes = rt_config.training_episodes(doc, cfg)
+        shards, steps = rt_data.partition(episodes, cfg["gpus"], batch, cfg["spacing"])
+    else:
+        shards, steps = partition(doc["train"], cfg["gpus"], batch)
     total = steps * cfg["epochs"]
     torch.manual_seed(cfg["seed"])
-    table = text_table(device)
-    net = EffectModel(cfg, pretrained=not resume.is_file()).to(device, memory_format=torch.channels_last)
-    net.center(table)
+    if rt:
+        table, lookup = rt_text.table(doc, False, device)
+        train_ids = sorted({lookup[ep["instruction"]] for ep in doc["train"]})
+    else:
+        table = text_table(device)
+    init = rt and "init_from" in cfg
+    net = EffectModel(cfg, pretrained=not (resume.is_file() or init))
+    if init and not resume.is_file():
+        rt_config.initialize(net, cfg, doc)
+    net.to(device, memory_format=torch.channels_last)
+    if not init:
+        net.center(table[train_ids] if rt else table)
     ema = copy.deepcopy(net).requires_grad_(False).eval()
     optimizer = optimizer_for(net, cfg)
     start = 0
@@ -193,16 +212,22 @@ def full(cfg, rank, device):
         return
     if rank == 0:
         print(
-            f"{len(doc['train'])} train episodes, {steps} steps per epoch, starting {start}/{total}.",
+            f"{len(episodes if rt else doc['train'])} train episodes, {steps} steps per epoch, starting {start}/{total}.",
             sum(p.numel() for p in net.parameters()),
             "parameters.",
             flush=True,
         )
     audit_params(net)
     reducer = GradientMean(net)
-    demos = Demonstrations(doc, shards[rank], device)
+    if rt:
+        demos = rt_data.RoboTwinData(doc, shards[rank], device, lookup, cfg)
+        print("GPU", rank, "ready", len(demos.start), "windows", flush=True)
+    else:
+        demos = Demonstrations(doc, shards[rank], device)
     running = torch.zeros(len(METRICS), device=device)
     dist.barrier()
+    if rt and rank == 0 and "episodes_per_task" not in cfg:
+        (rt_frames.root(doc) / "ram.json").unlink(missing_ok=True)
     last, clock = start, time.monotonic()
     for epoch in range(start // steps, cfg["epochs"]):
         order = demos.order(steps * batch, cfg["seed"] + epoch * cfg["gpus"] + rank).view(steps, batch)
@@ -270,13 +295,26 @@ def full(cfg, rank, device):
 
 
 def main():
+    import argparse
     import os
 
     import torch.distributed as dist
 
     from nomoswam.config import config
 
-    cfg = config("experiment/effect")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--robotwin", action="store_true")
+    parser.add_argument("--recovery", choices=("pilot", "full"))
+    args = parser.parse_args()
+    if args.robotwin or args.recovery:
+        from nomoswam.data.manifest import load_manifest
+
+        from .rt_config import recovery_config, selected_config
+
+        doc = load_manifest("robotwin", 100)
+        cfg = recovery_config(doc, args.recovery == "pilot") if args.recovery else selected_config(doc)
+    else:
+        cfg = config("experiment/effect")
     rank = int(os.environ["LOCAL_RANK"])
     if int(os.environ["WORLD_SIZE"]) != cfg["gpus"] or cfg["batch"] % cfg["gpus"]:
         raise ValueError("Mismatched batch and world size")

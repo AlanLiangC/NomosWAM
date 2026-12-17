@@ -31,7 +31,7 @@ def pretrained_init():
     return no_init_weights()
 
 
-# A worker owns one GPU. MuJoCo runs concurrently, but both policies
+# A worker owns one GPU. Simulators run concurrently, but both policies
 # must share a single inference lane and must not share autocast temporaries.
 _inference = Lock()
 
@@ -51,6 +51,15 @@ class Policy:
                 from nomoswam.semantic.effect import EffectPolicy
 
                 self.net = EffectPolicy(**meta["effect_policy"])
+                if self.bench == "robotwin":
+                    from nomoswam.semantic.rt_data import JointCodec
+
+                    self.codec = JointCodec(self.stats, **meta["joint_codec"])
+                    self.execution = meta.get("execution", "chunk")
+                    if self.execution not in ("chunk", "overlap") or (
+                        self.execution == "overlap" and self.codec.spacing != 2
+                    ):
+                        raise ValueError("Unsupported RoboTwin execution mode")
             else:
                 self.net = JointPolicy(centered="language.center" in weights)
             self.net.load_state_dict(weights)
@@ -69,7 +78,7 @@ class Policy:
         self.net = net.core.eval()
 
     @torch.inference_mode()
-    def __call__(self, image, state, ctx, seed):
+    def __call__(self, image, state, ctx, seed, *, history=None):
         if self.semantic:
             from nomoswam.semantic.feedback import commands
             from nomoswam.semantic.frames import HORIZON
@@ -77,6 +86,13 @@ class Policy:
 
             if not np.isfinite(state).all():
                 raise FloatingPointError("Non-finite proprioception")
+            if self.bench == "robotwin":
+                from nomoswam.semantic.rt_policy import predict
+
+                with _inference:
+                    return predict(
+                        self.net, self.codec, image, state, sentence(ctx), seed, self.device, history
+                    )
             with _inference:
                 p = normalize(state, self.stats["state"], "libero")
                 rgb = torch.as_tensor(np.stack(np.split(image, 2, axis=1)), device=self.device)[None]
@@ -117,7 +133,9 @@ class Policy:
 
 
 class Text:
-    t5 = None
+    def __init__(self, device="cpu"):
+        self.t5 = None
+        self.device = device
 
     def __call__(self, bench, instruction):
         prompt = PROMPT.format(task=instruction)
@@ -127,11 +145,11 @@ class Text:
             # Novel instructions are encoded once. Never substitute the empty prompt.
             if self.t5 is None:
                 with pretrained_init():
-                    self.t5 = encoder("cpu")
+                    self.t5 = encoder(self.device)
             dst = text_file(bench, prompt, True)
             dst.parent.mkdir(exist_ok=True, parents=True)
             tmp = dst.with_suffix(f".{os.getpid()}.tmp")
-            torch.save(encode(prompt, self.t5, "cpu"), tmp)
+            torch.save(encode(prompt, self.t5, self.device), tmp)
             tmp.replace(dst)
             return context(bench, prompt)
 
@@ -259,9 +277,11 @@ def rollout(j, idx, c, sim, policy, text, rank, ref, *, preview=True):
             publish(base, rank, arm, image, progress)
 
         obs, states, actions, latency, video_steps = execute(
-            sim, policy, ctx, obs, ep, folder, j["video_stride"], show if preview else None
+            sim, policy, ctx, obs, ep, folder, j.get("video_stride", 1), show if preview else None
         )
-        trace_extra = {"video_steps": video_steps, "render_size": ep["render_size"]}
+        trace_extra = {"video_steps": video_steps}
+        if bench == "libero":
+            trace_extra["render_size"] = ep["render_size"]
     else:
         actions, states, latency = [], [], []
         terminal = deque(maxlen=33)
@@ -353,7 +373,13 @@ def main(jid, rank, world):
 
     policies = [Policy(reg[x], needs_gate(reg[x][0])) for x in j["checkpoints"]]
     semantic = all(p.semantic for p in policies)
-    text = lru_cache(maxsize=64)(Text()) if semantic else Text()
+    encoder = Text("cuda" if semantic and j["benchmark"] == "robotwin" else "cpu")
+
+    @lru_cache(maxsize=64)
+    def text(benchmark, instruction):
+        # Parallel scenes can request unseen instructions at the same time.
+        with _inference:
+            return encoder(benchmark, instruction)
 
     def evaluate(sim, i, preview):
         suite, task = j["cases"][i // j["trials"]]

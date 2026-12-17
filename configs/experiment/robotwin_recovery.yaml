@@ -1,0 +1,18 @@
+# Continue the same end-to-end model from the original full-data final EMA.
+name: robotwin-recovery-seed42
+execution: overlap
+init_from: robotwin-semantic-effect-seed42-s1-0086420
+epochs: 5
+lr: 0.00005
+vision_lr: 0.000008
+warmup: 300
+proprio_noise: 0.012
+precision_weight: 0.04
+precision_epsilon: 0.01
+tolerance: 0.01
+pilot:
+  episodes_per_task: 128
+  epochs: 3
+  seed: 1849
+  min_net_wins: 3
+  max_suite_loss: 1
