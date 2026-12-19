@@ -19,7 +19,14 @@ def main():
         choices=["semantic", "effect", "robotwin_effect", "robotwin_pilot", "robotwin_recovery"],
         default="effect",
     )
-    experiment = parser.parse_args().experiment
+    parser.add_argument("--ablation", choices=("full", "no_align", "zero_margin"))
+    parser.add_argument("--train-seed", type=int)
+    args = parser.parse_args()
+    experiment = args.experiment
+    if (args.ablation is None) != (args.train_seed is None) or (
+        args.ablation and experiment != "effect"
+    ):
+        parser.error("--ablation and --train-seed are only used together with effect")
     rt = experiment.startswith("robotwin_")
     pilot = experiment == "robotwin_pilot"
     recovery = pilot or experiment == "robotwin_recovery"
@@ -30,6 +37,10 @@ def main():
         from . import rt_config
 
         cfg = rt_config.recovery_config(doc, pilot) if recovery else rt_config.selected_config(doc)
+    elif args.ablation:
+        from .ablation import recipe
+
+        cfg = recipe(args.ablation, args.train_seed)
     else:
         cfg = config("experiment/" + experiment)
     baseline = [cfg["init_from"]] if recovery and not pilot else []
@@ -110,6 +121,8 @@ def main():
                             if recovery
                             else ["--robotwin"]
                             if rt
+                            else ["--ablation", args.ablation, "--train-seed", str(args.train_seed)]
+                            if args.ablation
                             else []
                         ),
                     ],
@@ -140,7 +153,13 @@ def main():
                 )
             ledger = folder / "full.json"
             if not ledger.exists():
-                job = store.submit(baseline + [selected], preset="full", seed=cfg["seed"], auto=True)
+                job = store.submit(
+                    baseline + [selected],
+                    preset="full",
+                    seed=cfg.get("eval_seed", cfg["seed"]),
+                    auto=True,
+                    reference=cfg.get("reference"),
+                )
                 atomic(ledger, {selected: job["id"]})
             jid = read(ledger)[selected]
             if rt:

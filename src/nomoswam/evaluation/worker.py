@@ -370,6 +370,23 @@ def main(jid, rank, world):
     reg = store.models()
     n = len(j["checkpoints"])
     completed = {r["id"]: r for r in store.episodes(jid)}
+    starts = {}
+    if j.get("reference"):
+        # Reproduce the archived reset before acting. Read only identifying fields.
+        fields = (
+            "scene_seed",
+            "instruction",
+            "initial_hash",
+            "render_size",
+            "layout_hash",
+            "observation_hash",
+        )
+        starts = {
+            (r["suite"], r["task"], r["trial"]): {k: r[k] for k in fields}
+            for r in store.episodes(j["reference"])
+        }
+        if len(starts) != j["total"] or n != 1:
+            raise ValueError("Incomplete LIBERO scene reference")
     if j["benchmark"] == "libero" and any(
         not r.get("layout_hash") or not r.get("observation_hash") for r in completed.values()
     ):
@@ -398,7 +415,7 @@ def main(jid, rank, world):
     def evaluate(sim, i, preview):
         suite, task = j["cases"][i // j["trials"]]
         c = scene(j, suite, task, i % j["trials"])
-        ref = None
+        ref = starts[(suite, task, c["trial"])] if starts else None
         for side, policy in enumerate(policies):
             idx = i * n + side
             row = completed.get(f"{jid}-{idx:05d}")

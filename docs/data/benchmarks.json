@@ -1,0 +1,108 @@
+{
+  "libero": {
+    "checkpoint": "libero-semantic-v4-effect-seed42-s1-0049700",
+    "policy_sha256": "e078e063d50ef26b945b5d742e0c24ddb6f2266094bb99ff90128dd10a9e2d52",
+    "train_episodes": 1672,
+    "manifest": "014bf564564d03ee5c71c9647e29a5d50453e38f15ecba000ea3ac42a2f05011",
+    "evaluation_seed": 42,
+    "job": "0214565cb6634e1c",
+    "episodes_sha256": "909259d657c9941dbac9689434191c4218606a8c7bfb89378481ac0bd00f8fb9",
+    "successes": 1923,
+    "episodes": 2000,
+    "rate": 0.9615,
+    "task_ci": [
+      0.9465,
+      0.9755
+    ],
+    "suites": {
+      "libero_spatial": {
+        "tasks": 10,
+        "n": 500,
+        "rate": 0.966,
+        "ci": [
+          0.942,
+          0.98605
+        ],
+        "successes": 483
+      },
+      "libero_object": {
+        "tasks": 10,
+        "n": 500,
+        "rate": 0.986,
+        "ci": [
+          0.972,
+          0.996
+        ],
+        "successes": 493
+      },
+      "libero_goal": {
+        "tasks": 10,
+        "n": 500,
+        "rate": 0.966,
+        "ci": [
+          0.932,
+          0.99
+        ],
+        "successes": 483
+      },
+      "libero_10": {
+        "tasks": 10,
+        "n": 500,
+        "rate": 0.9279999999999999,
+        "ci": [
+          0.892,
+          0.964
+        ],
+        "successes": 464
+      }
+    },
+    "steps": 322697,
+    "video_frames": 67299,
+    "expert_restarts": 0,
+    "p50_ms": 9.523,
+    "p95_ms": 18.439149999999998
+  },
+  "robotwin": {
+    "checkpoint": "robotwin-wam-visual-v2-seed42-s1-0026680",
+    "policy_sha256": "956190bb4fcd92abf9d1747b6673120da6f59b1f0932ef72126fdca8f0303da8",
+    "train_episodes": 27250,
+    "manifest": "438673e9b9246e62590b480147be10ff66c43b314d31ab6ce58abc79e3f80560",
+    "evaluation_seed": 42,
+    "job": "8f97cdb39fe54589",
+    "episodes_sha256": "69aa7042289a5ecd77d50916d92c6b695912e66d37c8bbe084af7da05761b621",
+    "successes": 9238,
+    "episodes": 10000,
+    "rate": 0.9238,
+    "task_ci": [
+      0.894,
+      0.9487
+    ],
+    "suites": {
+      "demo_clean": {
+        "tasks": 50,
+        "n": 5000,
+        "rate": 0.9309999999999999,
+        "ci": [
+          0.9024,
+          0.955005
+        ],
+        "successes": 4655
+      },
+      "demo_randomized": {
+        "tasks": 50,
+        "n": 5000,
+        "rate": 0.9166,
+        "ci": [
+          0.884195,
+          0.9438
+        ],
+        "successes": 4583
+      }
+    },
+    "steps": 2308268,
+    "video_frames": 244997,
+    "expert_restarts": 2,
+    "p50_ms": 119.971,
+    "p95_ms": 222.09589999999994
+  }
+}

@@ -8,7 +8,7 @@ import sys
 from collections import defaultdict
 from types import SimpleNamespace
 
-from nomoswam.config import RUNS, atomic, read
+from nomoswam.config import RUNS, atomic, digest, read
 from nomoswam.evaluation.metrics import interval
 from nomoswam.orchestration import store
 from nomoswam.semantic.rt_pairs import BASE, arm_id, panel, path, run
@@ -18,10 +18,19 @@ from nomoswam.semantic.rt_wam_train import location, settings
 
 SOURCE = "2d72074c81754a1a"
 ROOT = RUNS / "reports/robotwin-v3/round-42-0"
+# Pinned against the old ledger before retiring it. Never reselect scenes by outcome.
+STARTS_SHA256 = "e31fb704ef07aef6e956172cb32b7fc3a973df310b4365bfa4441b385f4334f8"
 
 
 def starts():
-    job = store.job(SOURCE)
+    expected = {(t, s, 0) for t, s, _ in panel(True)}
+    try:
+        job = store.job(SOURCE)
+    except KeyError:
+        refs = {k: read(path(ROOT / BASE, k)) for k in expected}
+        if digest([refs[k] for k in sorted(refs)]) != STARTS_SHA256:
+            raise ValueError("Archived first-round identities changed") from None
+        return refs
     if (job["benchmark"], job["preset"], job["seed"], job["instruction"], job["checkpoints"][0]) != (
         "robotwin",
         "full",
@@ -30,7 +39,6 @@ def starts():
         BASE,
     ):
         raise ValueError("Unexpected reference protocol")
-    expected = {(t, s, 0) for t, s, _ in panel(True)}
     refs = {}
     for r in store.episodes(SOURCE):
         if r["arm"] != "A" or r["trial"] != 0:
@@ -55,7 +63,7 @@ def starts():
             checkpoint=BASE,
         )
         refs[key] = row
-    if refs.keys() != expected:
+    if refs.keys() != expected or digest([refs[k] for k in sorted(refs)]) != STARTS_SHA256:
         raise ValueError("Need the entire first round")
     return refs
 

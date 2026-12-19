@@ -151,6 +151,7 @@ def create_app(schedule=True):
         return store.jobs(limit)
 
     api.get("/api/experiments")(reports.runs)
+    api.get("/api/ablations/libero")(reports.libero_ablation)
 
     @api.get("/api/events")
     async def events(request: Request):

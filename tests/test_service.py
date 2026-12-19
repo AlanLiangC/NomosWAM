@@ -42,6 +42,30 @@ def test_protocol(client):
     )
 
 
+def test_study_lists_only_registered_cells_and_no_missing_scores(client):
+    panel = client.get("/api/ablations/libero").json()
+    assert panel["eval_seed"] == 42
+    assert "contrasts" not in panel
+    assert len(panel["cells"]) == 9
+    assert all(c["state"] == "pending" and "wins" not in c for c in panel["cells"])
+    assert [c["weight"] for c in panel["cells"][:3]] == [0.05, 0, 0.05]
+
+
+def test_ablation_reference_requires_a_completed_matching_protocol(client):
+    from contextlib import closing
+
+    ref = store.submit(["one"], preset="full", auto=True)
+    with pytest.raises(ValueError, match="Reference protocol"):
+        store.submit(["two"], preset="full", reference=ref["id"])
+    with closing(store.db()) as db:
+        db.execute("UPDATE jobs SET state='completed',done=total WHERE id=?", (ref["id"],))
+    for opts in ({"preset": "dev"}, {"preset": "full", "seed": 73}):
+        with pytest.raises(ValueError, match="Reference protocol"):
+            store.submit(["two"], reference=ref["id"], **opts)
+    j = store.submit(["two"], preset="full", reference=ref["id"])
+    assert j["reference"] == ref["id"] and j["done"] == 0
+
+
 def test_covered_rounds_wait_for_slow_tasks_and_keep_failures(client):
     job = store.submit(["rt"], preset="full")
     assert store.claim(job["id"])

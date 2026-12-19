@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { FlaskConical, RefreshCw } from 'lucide-react'
 import { api, Job, num, pct, Report, Run, selectedRun, suiteName, suiteResults, title } from './types'
 import { Chart } from './Viewer'
+import { Ablation } from './Ablation'
 
 type Axis = 'gpu_hours' | 'total_gpu_hours' | 'step' | 'windows'
 type Point = Record<Axis, number> & {
@@ -507,6 +508,7 @@ function Alignment({ run, current, report: currentReport }: { run: Run } & Evalu
   const tolerance = run.tolerance!
   const threshold = 0.8 - tolerance
   const loss = Math.max(0, threshold - candidate / 1000)
+  const disabled = run.latest?.semantic_weight === 0
   const check = report?.matched
   const arm = report?.models.B && run.execution === 'overlap' ? 'B' : 'A'
   const rows = report?.tasks.filter((row) => row.arm === arm)
@@ -532,9 +534,9 @@ function Alignment({ run, current, report: currentReport }: { run: Run } & Evalu
         </div> : <div><small>固定开局与噪声，三条指令都成功</small>
           <strong>{check ? check.all_destinations + ' / ' + check.triples : '—'}</strong>
           <small>额外场景，单独计分</small></div>}
-        <div><small>最近训练区间触发语义纠正的候选</small>
+        <div><small>最近训练区间低于下限的候选</small>
           <strong>{pct(run.latest?.semantic_active)}</strong>
-          <small>训练信号，和仿真成功率分开统计</small></div>
+          <small>{disabled ? '语义损失权重为零，只记录分数。' : '训练信号，和仿真成功率分开统计'}</small></div>
       </div>
       <section className="panel lab">
         <div className="row wrap">
@@ -546,7 +548,7 @@ function Alignment({ run, current, report: currentReport }: { run: Run } & Evalu
           <label htmlFor="candidate-score">候选得分 {num(candidate / 1000, 3)}</label>
           <input id="candidate-score" type="range" min={0} max={1000} step={1}
             value={candidate} onChange={(e) => change(Number(e.target.value))} />
-          <strong aria-live="polite">{loss > 0 ? '触发纠正' : '达到下限'} · 语义损失 {num(loss, 4)}</strong>
+          <strong aria-live="polite">{disabled ? '关闭语义损失' : loss > 0 ? '触发纠正' : '达到下限'} · 不足量 {num(loss, 4)}</strong>
         </div>
         <p>只要达标，这一项损失就是零。动作模仿仍然生效。最终任务是否完成，由仿真器判定。</p>
       </section>
@@ -555,28 +557,35 @@ function Alignment({ run, current, report: currentReport }: { run: Run } & Evalu
 }
 
 export function Research({ runs, current, report }: { runs: Run[] } & Evaluation) {
-  const [page, jump] = useState(0)
+  const [page, jump] = useState(() => new URLSearchParams(window.location.search).get('study') === 'libero' ? 4 : 0)
+  function openTab(index: number) {
+    const url = new URL(window.location.href)
+    if (index === 4) url.searchParams.set('study', 'libero')
+    else url.searchParams.delete('study')
+    window.history.replaceState(null, '', url)
+    jump(index)
+  }
   const [choice, select] = useState('')
   const aligned = runs.filter((r) => ['libero-effect-v4', 'robotwin-effect-v1', 'robotwin-recovery-v2', 'robotwin-wam-v3'].includes(r.protocol ?? '') && r.tolerance != null)
   const run = selectedRun(aligned, choice, current?.checkpoints[0])
   const showOther = !run || runs.some((r) => !aligned.includes(r))
-  const tabs = ['语义对齐', '训练效率', '世界模型', '语义等价性']
-  const active = !run && page === 0 ? 1 : !showOther ? 0 : page
+  const tabs = ['语义对齐', '训练效率', '世界模型', '语义等价性', 'LIBERO 消融']
+  const active = !run && page === 0 ? 1 : page
   return (
     <>
-      {showOther && <div className="line lab-tabs">
-        {tabs.map((v, i) => (i > 0 || run) && (
-          <button key={v} aria-pressed={active === i} onClick={() => jump(i)}>
+      <div className="line lab-tabs">
+        {tabs.map((v, i) => (i === 4 || (i === 0 ? run : showOther)) && (
+          <button key={v} aria-pressed={active === i} onClick={() => openTab(i)}>
             {v}
           </button>
         ))}
-      </div>}
+      </div>
       {active === 0 && aligned.length > 1 && (
         <select aria-label="语义对齐实验" value={run.id} onChange={(e) => select(e.target.value)}>
           {aligned.map((r) => <option key={r.id}>{r.id}</option>)}
         </select>
       )}
-      {active === 0 ? <Alignment key={run.id} run={run} current={current} report={report} /> :
+      {active === 4 ? <Ablation /> : active === 0 ? <Alignment key={run.id} run={run} current={current} report={report} /> :
         active === 1 ? <Efficiency runs={runs} /> : <Probes key={active} semantic={active === 3} />}
     </>
   )

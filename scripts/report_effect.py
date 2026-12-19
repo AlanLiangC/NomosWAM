@@ -3,13 +3,17 @@
 import csv
 
 import torch
-from verify_semantic_eval import verify
 
 from nomoswam.config import EVAL, RUNS, atomic, config, digest, read
 from nomoswam.data.manifest import load_manifest, task_labels
 from nomoswam.orchestration import store
 from nomoswam.semantic.data import TASKS, partition
 from nomoswam.semantic.paired import BOWLS, SCENES, summary
+
+if __package__:
+    from .verify_semantic_eval import verify
+else:
+    from verify_semantic_eval import verify
 
 
 def checked_training(cfg):

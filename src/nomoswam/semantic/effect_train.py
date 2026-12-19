@@ -305,6 +305,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--robotwin", action="store_true")
     parser.add_argument("--recovery", choices=("pilot", "full"))
+    parser.add_argument("--ablation")
+    parser.add_argument("--train-seed", type=int)
     args = parser.parse_args()
     if args.robotwin or args.recovery:
         from nomoswam.data.manifest import load_manifest
@@ -313,6 +315,10 @@ def main():
 
         doc = load_manifest("robotwin", 100)
         cfg = recovery_config(doc, args.recovery == "pilot") if args.recovery else selected_config(doc)
+    elif args.ablation:
+        from .ablation import recipe
+
+        cfg = recipe(args.ablation, args.train_seed)
     else:
         cfg = config("experiment/effect")
     rank = int(os.environ["LOCAL_RANK"])

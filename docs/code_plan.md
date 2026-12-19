@@ -111,7 +111,7 @@ tail -n 3 "$run/metrics.jsonl"
 
 [评测协议](../configs/evaluation/protocol.yaml)规定 20 Hz 控制，每 10 步重新观察和规划，单卡最多 8 个并行环境。Spatial、Object、Goal 每局最多 400 步，Long 最多 700 步。正式全量视频每 5 个控制步采一帧并保留终止帧，控制轨迹逐步保存。另跑 [8 个场景的同初态放碗检查](../src/nomoswam/semantic/paired.py)。
 
-服务未启动时运行 `nomos serve --port 8772`。访问 [127.0.0.1:8772](http://127.0.0.1:8772)，远程可用 SSH 或平台端口转发。选择「新建评测」后依次选择本地断点、任务和试次数。「研究验证」页显示实际评测结果、训练纠正比例，并提供手动调整示例得分的滑块。单模型可查看实时视频与逐步动作。双模型在相同场景和指令下评测，比较时只统计双方均完成且开局匹配的回合。当前正式任务号是 `0214565cb6634e1c`。
+服务未启动时运行 `bash scripts/serve_portal.sh`。访问 [127.0.0.1:8772](http://127.0.0.1:8772)，远程可用 SSH 或平台端口转发。选择「新建评测」后依次选择本地断点、任务和试次数。「研究验证」页显示实际评测结果、训练纠正比例，并提供手动调整示例得分的滑块。单模型可查看实时视频与逐步动作。双模型在相同场景和指令下评测，比较时只统计双方均完成且开局匹配的回合。当前正式任务号是 `0214565cb6634e1c`。
 
 ## 5. 一次完整复核
 
@@ -121,10 +121,12 @@ tail -n 3 "$run/metrics.jsonl"
 source scripts/storage_env.sh
 source .venv/bin/activate
 export OMP_NUM_THREADS=6 OPENBLAS_NUM_THREADS=1
+python scripts/report_benchmarks.py
 python scripts/report_effect.py
 (cd runs/reports/semantic-branches-v1 && sha256sum --check --quiet SHA256SUMS)
 python scripts/branch_probe.py
 python scripts/score_branches.py
+python scripts/diagnose_alignment.py --reference-only
 python scripts/audit_effect.py --batches 128
 python scripts/check_effect_proxy.py
 python scripts/check_effect_proxy.py --train
@@ -133,6 +135,8 @@ python scripts/check_effect_proxy.py --train
 | 入口 | 检查项 | 输出 |
 |---|---|---|
 | [report_effect.py](../scripts/report_effect.py) | 清单、EMA 逐参数相等、正式 2,000 局和 48 局额外检查、恢复记录 | `results.json`、`tasks.csv` |
+| [report_benchmarks.py](../scripts/report_benchmarks.py) | 两套正式数据清单、EMA、时序与任务统计 | [逐任务表](data/benchmark_tasks.csv)、[校验摘要](data/benchmarks.json) |
+| [diagnose_alignment.py](../scripts/diagnose_alignment.py) | 固定 240 对分叉，比较动作距离、后果距离、方向分数的风险排序 | [逐对数据](data/libero_branches.csv)、[重采样结果](data/libero_branches.json) |
 | [verify_semantic_eval.py](../scripts/verify_semantic_eval.py) | 由报告脚本调用，验证初态标识、任务、动作、状态、视频时间戳与仿真汇总 | 评测目录中的 `verification.json` |
 | [branch_probe.py](../scripts/branch_probe.py) | 核对固定测试集的 40 × 6 个任务与试次、干预方式、种子和采集策略 | 使用已保存的 `semantic-branches-v1` |
 | [score_branches.py](../scripts/score_branches.py) | 按干预类型统计两边成功时的接受、仅原动作成功时的拒绝、单方成功排序 | `branch-scores.json` 和带步数的副本 |
@@ -141,34 +145,32 @@ python scripts/check_effect_proxy.py --train
 
 固定测试集使用独立采集策略。旧采集权重已清理，原始观测、动作、来源和结果完整保留，可直接重打分。若需用当前策略重新采集，使用新名称分别运行 `python scripts/branch_probe.py --panel semantic-branches-new` 和 `python scripts/score_branches.py --panel semantic-branches-new`。采集会启动 8 卡仿真，输出单独保存。新旧数据的分叉起点和后续控制器不同，统计必须分开。
 
-## 6. 保留的开发对照和回归检查
+## 6. LIBERO 同预算消融
 
-两组开发对照仅用于复核当前方案的选型和归因。训练主线无需先跑它们。直接重算现有配对统计可用
-
-```bash
-python scripts/compare_effect.py effect-r1
-python scripts/compare_effect.py effect-r2
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q
-npm --prefix web run build
-```
-
-原始设置见 [10 项任务对照](../configs/experiment/quick_effect.yaml)和 [40 项任务对照](../configs/experiment/quick_effect_r2.yaml)。复跑入口为 `python scripts/screen_effect.py quick_effect` 和 `python scripts/screen_effect.py quick_effect_r2`。同一开局需匹配物理状态、布局、首帧和噪声。数据存在时复用已有结果。各项分母、配对变化和不确定性见[实验结果](results.md)。
-
-## 早期 RoboTwin 小模型的续训与配对评测
-
-首轮全量权重已存在时运行下列命令。新环境需要先按[双臂训练流程](robotwin.md)准备首轮模型和数据。判断门槛、失败开局和逐项结果都记录在该文档中。
+[实验设计](ablation.md)与[冻结配置](../configs/experiment/libero_ablation.yaml)固定 3 个训练种子、3 条损失设置和同一套官方初态。训练期间不使用评测回放。每项实验在同一次端到端优化中完成。
 
 ```bash
 source scripts/storage_env.sh
 source .venv/bin/activate
-bash scripts/retrain_robotwin.sh
+bash scripts/run_libero_ablation.sh
+OMP_NUM_THREADS=4 python scripts/report_libero_ablation.py
+OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 python scripts/diagnose_alignment.py
+python scripts/reproduce_tables.py
 ```
 
-1. 首轮最终 EMA 在 48 个开发集开局中建立参照，保留初始物理状态摘要、场景种子、指令和任务限制。完整回合可直接复用。
-2. 8 卡在每任务 128 条轨迹上短训 3 轮。部署每次预测 20 步，执行 10 步，重叠区间逐渐增加新计划的权重。单独用首轮模型跑同一控制器，检查训练与部署各自的影响。
-3. [启动器](../src/nomoswam/semantic/launch.py)逐局核对配对结果和最终 EMA 来源。相对原策略净胜至少 3 局，且干净、随机化任一组最多净退 1 局，才允许启动全量续训。全量从首轮最终 EMA 开始，用全部 27,250 条轨迹，8 卡总批量 256，5 轮共 21,605 步。视觉骨干峰值学习率为 $8\times10^{-6}$，其他参数为 $5\times10^{-5}$，预热 300 步。只用最后一步 EMA。
-4. 在 250 条留出轨迹上检查导出与误差。再用正式种子 42 做 A/B 仿真，A 为首轮原版，B 为续训策略。两种环境各 50 项，每项 100 对。每对共用专家接受的开局、指令和初始状态。每次执行仍然调用原生控制和任务成功判定。中断时重跑同一命令，已完成的回合不重跑。
+[启动器](../src/nomoswam/semantic/launch.py)和各训练进程调用同一个[配置函数](../src/nomoswam/semantic/ablation.py)。`no_align` 保留候选生成与评分，损失权重为 0。`zero_margin` 仅将容差改为 0。模型元数据中的 seed 是训练种子，评测种子单独固定为 42。开始执行动作前，[评测进程](../src/nomoswam/evaluation/worker.py)核验首帧、状态、布局、指令、种子和相机分辨率。开局不匹配时在动作前按原条件重新复位，仍不匹配就报错。执行结果不参与选择开局。
 
-`runs/experiments/robotwin-recovery-seed42/` 中的 `latest.json`、`progress.json`、`heldout.json`、`full.json` 和 `status.json` 分别记录训练速度、断点、离线验证、正式任务编号和运行状态。查看运行中的配对差值时，以 A/B 均已完成的相同开局为准。
+[统计脚本](../scripts/report_libero_ablation.py)会核对训练配置、导出、初态和所有回合，额外记录放碗三指令是否共用开局。加 `--partial` 只检查已经完成的模型，结果写到项目盘，不发布最终统计。所有九组都核验通过后，正式报告输出到 `docs/data/`。任务内按开局配对，套件内按整项任务重采样，另报告重采样训练种子的敏感性。
 
-正式评测运行中，用 `python scripts/report_robotwin.py --watch` 分开检查干净和随机化场景，另列出短测覆盖的 12 项和其余 38 项。首轮发现两组方向相反，后续候选增加[覆盖全部 50 项的快速验证](robotwin.md#后续方案的全任务快速验证)。用独立开发集种子 1850 分别比较执行方式、短训权重与全量权重，保持正式种子 42 的评测计划不变。
+[分叉诊断](../scripts/diagnose_alignment.py)用三份完整策略的评分器给同一批历史动作重打分。加 `--reference-only` 只输出种子 42 的原始结果。[表格复算脚本](../scripts/reproduce_tables.py)只用 Python、NumPy 和 `docs/data/` 下的表格，独立计算正式成绩、逐局配对差和两类区间。
+
+## 7. 回归检查
+
+```bash
+source scripts/storage_env.sh
+source .venv/bin/activate
+CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q
+npm --prefix web run build
+```
+
+[消融测试](../tests/test_libero_ablation.py)覆盖配置差异、禁止漏局、初态错配、种子配对与梯度。额外检查见 [语义损失](../tests/test_effect.py)、[RoboTwin 时序](../tests/test_rt_wam.py)、[仿真协议](../tests/test_evaluation_protocol.py)和[网页队列](../tests/test_service.py)。

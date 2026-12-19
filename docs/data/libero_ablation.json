@@ -1,0 +1,514 @@
+{
+  "plan": {
+    "reference": "0214565cb6634e1c",
+    "eval_seed": 42,
+    "seeds": [
+      42,
+      73,
+      137
+    ],
+    "arms": {
+      "full": {},
+      "no_align": {
+        "semantic": 0.0
+      },
+      "zero_margin": {
+        "tolerance": 0.0
+      }
+    },
+    "resamples": 10000,
+    "bootstrap_seed": 2026
+  },
+  "starts_sha256": "14e0a59a618f13d217eb6fd441b06a6ba2f6be960e203f6a78ae9baedfb047f5",
+  "runs": [
+    {
+      "arm": "full",
+      "seed": 42,
+      "job": "0214565cb6634e1c",
+      "checkpoint": "libero-semantic-v4-effect-seed42-s1-0049700",
+      "policy_sha256": "e078e063d50ef26b945b5d742e0c24ddb6f2266094bb99ff90128dd10a9e2d52",
+      "config_sha256": "b5fc367d5cc58229a216939dae16be62359f822d6acdc367261cfc798f2482b9",
+      "manifest": "014bf564564d03ee5c71c9647e29a5d50453e38f15ecba000ea3ac42a2f05011",
+      "successes": 1923,
+      "n": 2000,
+      "episodes_sha256": "909259d657c9941dbac9689434191c4218606a8c7bfb89378481ac0bd00f8fb9",
+      "steps": 322697,
+      "video_frames": 67299,
+      "suites": {
+        "libero_spatial": 483,
+        "libero_object": 493,
+        "libero_goal": 483,
+        "libero_10": 464
+      },
+      "bowl_triples": 15,
+      "bowl_trials": 16,
+      "bowl_starts_match": true,
+      "bowl_individual": 47,
+      "bowl_both_succeed": 23,
+      "bowl_distinct_paths": 1,
+      "reset_retries": 0,
+      "training": {
+        "below_threshold": 0.018883731655103774,
+        "first_1000_steps": 0.1212519507482648,
+        "last_interval": 0.0026171873323619366,
+        "train_gpu_hours": 4.032517980215036
+      }
+    },
+    {
+      "arm": "no_align",
+      "seed": 42,
+      "job": "e51f488a8d2a412b",
+      "checkpoint": "libero-effect-no-align-seed42-s1-0049700",
+      "policy_sha256": "d2f7da9f0b7b3947fa7a8cf1543c7becf7aefd1fc9391478f1ebb59eb5a72cbf",
+      "config_sha256": "97302798f28d409a5b74b676c33465593172bc7ad1c44c3de723bb81106ef1d6",
+      "manifest": "014bf564564d03ee5c71c9647e29a5d50453e38f15ecba000ea3ac42a2f05011",
+      "successes": 1905,
+      "n": 2000,
+      "episodes_sha256": "df1b790475632c97834489d23ca1f85c48fdb5901d676327af5caeafc100aecb",
+      "steps": 329994,
+      "video_frames": 68755,
+      "suites": {
+        "libero_spatial": 480,
+        "libero_object": 495,
+        "libero_goal": 482,
+        "libero_10": 448
+      },
+      "bowl_triples": 14,
+      "bowl_trials": 16,
+      "bowl_starts_match": true,
+      "bowl_individual": 46,
+      "bowl_both_succeed": 22,
+      "bowl_distinct_paths": 0,
+      "reset_retries": 1,
+      "training": {
+        "below_threshold": 0.047447221205425515,
+        "first_1000_steps": 0.18683788686990738,
+        "last_interval": 0.006171874701976776,
+        "train_gpu_hours": 3.9655253795793075
+      }
+    },
+    {
+      "arm": "zero_margin",
+      "seed": 42,
+      "job": "51ec98181446437d",
+      "checkpoint": "libero-effect-zero-margin-seed42-s1-0049700",
+      "policy_sha256": "21b8fc784f6d1b12daa37fea6d5efdd5229f7c362633e3577694dba673866524",
+      "config_sha256": "09471e8f18c4d5934fa7479af0ab3111703034fe73a83260ff42158fc4a94037",
+      "manifest": "014bf564564d03ee5c71c9647e29a5d50453e38f15ecba000ea3ac42a2f05011",
+      "successes": 1901,
+      "n": 2000,
+      "episodes_sha256": "2249ab58a89e68ad09677eb3943f53eef2fb98a22e0545ac9db5fa757c93472e",
+      "steps": 327580,
+      "video_frames": 68278,
+      "suites": {
+        "libero_spatial": 482,
+        "libero_object": 493,
+        "libero_goal": 473,
+        "libero_10": 453
+      },
+      "bowl_triples": 15,
+      "bowl_trials": 16,
+      "bowl_starts_match": true,
+      "bowl_individual": 47,
+      "bowl_both_succeed": 23,
+      "bowl_distinct_paths": 0,
+      "reset_retries": 0,
+      "training": {
+        "below_threshold": 0.18834978191485588,
+        "first_1000_steps": 0.3348867107629776,
+        "last_interval": 0.15976561605930328,
+        "train_gpu_hours": 3.9841347771603615
+      }
+    },
+    {
+      "arm": "full",
+      "seed": 73,
+      "job": "f1ae903b5d564002",
+      "checkpoint": "libero-effect-full-seed73-s1-0049700",
+      "policy_sha256": "81e872cee6292bc91da010f03719dc8bef3d0741fa07e3c684f19c1fba17ce3e",
+      "config_sha256": "33987eba99aa0de4a850ea19f3d6d9a9052d633f5961d6c661a29232474af8fb",
+      "manifest": "014bf564564d03ee5c71c9647e29a5d50453e38f15ecba000ea3ac42a2f05011",
+      "successes": 1926,
+      "n": 2000,
+      "episodes_sha256": "49bcce3ec6f765b5bb3defd653cef73c253f9b13c31119a2665f3c12aa7b49d5",
+      "steps": 324273,
+      "video_frames": 67634,
+      "suites": {
+        "libero_spatial": 483,
+        "libero_object": 493,
+        "libero_goal": 485,
+        "libero_10": 465
+      },
+      "bowl_triples": 16,
+      "bowl_trials": 16,
+      "bowl_starts_match": true,
+      "bowl_individual": 48,
+      "bowl_both_succeed": 24,
+      "bowl_distinct_paths": 0,
+      "reset_retries": 0,
+      "training": {
+        "below_threshold": 0.01916880147858681,
+        "first_1000_steps": 0.11861327877643635,
+        "last_interval": 0.002890625037252903,
+        "train_gpu_hours": 3.9731674164440482
+      }
+    },
+    {
+      "arm": "no_align",
+      "seed": 73,
+      "job": "4f006e1b99854bbf",
+      "checkpoint": "libero-effect-no-align-seed73-s1-0049700",
+      "policy_sha256": "2e07c378618dd34f930076d9e2ad9050347fe61f61d7661a500d6333fde9fce5",
+      "config_sha256": "7ae66e18a1edb28a04bc5a9d4ad31c722085226c6bb0d06e87fd6700b19cfee7",
+      "manifest": "014bf564564d03ee5c71c9647e29a5d50453e38f15ecba000ea3ac42a2f05011",
+      "successes": 1917,
+      "n": 2000,
+      "episodes_sha256": "6d9742efdcc1c4730bf08dd7c4e8c2f12d1b84041898ca92e0a9a4646dc9f920",
+      "steps": 326134,
+      "video_frames": 67991,
+      "suites": {
+        "libero_spatial": 473,
+        "libero_object": 491,
+        "libero_goal": 483,
+        "libero_10": 470
+      },
+      "bowl_triples": 15,
+      "bowl_trials": 16,
+      "bowl_starts_match": true,
+      "bowl_individual": 47,
+      "bowl_both_succeed": 23,
+      "bowl_distinct_paths": 0,
+      "reset_retries": 0,
+      "training": {
+        "below_threshold": 0.047913849184466305,
+        "first_1000_steps": 0.1820039021447592,
+        "last_interval": 0.007617187220603228,
+        "train_gpu_hours": 3.9271482843243413
+      }
+    },
+    {
+      "arm": "zero_margin",
+      "seed": 73,
+      "job": "29a015cc518a48a3",
+      "checkpoint": "libero-effect-zero-margin-seed73-s1-0049700",
+      "policy_sha256": "faadc22786bfc82eafc00355f6365c89a60461580a8e2701c94a678b364bc87b",
+      "config_sha256": "3ffcda6a5f2922cf657dfe52e594f56e55b675ba407fd6e0d7fc116251ad3750",
+      "manifest": "014bf564564d03ee5c71c9647e29a5d50453e38f15ecba000ea3ac42a2f05011",
+      "successes": 1891,
+      "n": 2000,
+      "episodes_sha256": "6330447eff76044d2264a5935688678fae70fcd5d07aeff2f0be7a9a63af9683",
+      "steps": 329033,
+      "video_frames": 68566,
+      "suites": {
+        "libero_spatial": 471,
+        "libero_object": 485,
+        "libero_goal": 480,
+        "libero_10": 455
+      },
+      "bowl_triples": 15,
+      "bowl_trials": 16,
+      "bowl_starts_match": true,
+      "bowl_individual": 47,
+      "bowl_both_succeed": 23,
+      "bowl_distinct_paths": 0,
+      "reset_retries": 2,
+      "training": {
+        "below_threshold": 0.18662395831744677,
+        "first_1000_steps": 0.33712890136241913,
+        "last_interval": 0.1599999964237213,
+        "train_gpu_hours": 3.9259765949783225
+      }
+    },
+    {
+      "arm": "full",
+      "seed": 137,
+      "job": "d68181d2df0e4889",
+      "checkpoint": "libero-effect-full-seed137-s1-0049700",
+      "policy_sha256": "07e8ef30ce2bf2ca6aa82c7c97d51a10a31872742ae4a3e1af9ccc06d08cf7ad",
+      "config_sha256": "59500efbeff0256196c71447a02edda578ac7e1e293da22cc90f3d49f0c84e80",
+      "manifest": "014bf564564d03ee5c71c9647e29a5d50453e38f15ecba000ea3ac42a2f05011",
+      "successes": 1888,
+      "n": 2000,
+      "episodes_sha256": "9a8c1cffc638e46ced58b6fbd5a39dc284f966855213130d57274cbd8ee091b0",
+      "steps": 332876,
+      "video_frames": 69336,
+      "suites": {
+        "libero_spatial": 470,
+        "libero_object": 491,
+        "libero_goal": 466,
+        "libero_10": 461
+      },
+      "bowl_triples": 15,
+      "bowl_trials": 16,
+      "bowl_starts_match": true,
+      "bowl_individual": 47,
+      "bowl_both_succeed": 23,
+      "bowl_distinct_paths": 0,
+      "reset_retries": 0,
+      "training": {
+        "below_threshold": 0.01941736311180015,
+        "first_1000_steps": 0.11887695112964139,
+        "last_interval": 0.003007812425494194,
+        "train_gpu_hours": 3.926488816773312
+      }
+    },
+    {
+      "arm": "no_align",
+      "seed": 137,
+      "job": "2ff8e0276d504da0",
+      "checkpoint": "libero-effect-no-align-seed137-s1-0049700",
+      "policy_sha256": "9f5cc9b3edf28ce37d0a45e1aebf97a3b9b24acc59d33fb330302415d9254114",
+      "config_sha256": "be99ecacd8cfe72a4bfcfa57e9d8a41b1173ffd623450ef8b88b04820926f6c4",
+      "manifest": "014bf564564d03ee5c71c9647e29a5d50453e38f15ecba000ea3ac42a2f05011",
+      "successes": 1916,
+      "n": 2000,
+      "episodes_sha256": "cab4abf974271252028b8c3b44aac5a940770526048c6c0adf5c80c8df84b37f",
+      "steps": 326369,
+      "video_frames": 68037,
+      "suites": {
+        "libero_spatial": 481,
+        "libero_object": 497,
+        "libero_goal": 472,
+        "libero_10": 466
+      },
+      "bowl_triples": 15,
+      "bowl_trials": 16,
+      "bowl_starts_match": true,
+      "bowl_individual": 47,
+      "bowl_both_succeed": 23,
+      "bowl_distinct_paths": 1,
+      "reset_retries": 1,
+      "training": {
+        "below_threshold": 0.04773244834940701,
+        "first_1000_steps": 0.18072655977448449,
+        "last_interval": 0.008398436941206455,
+        "train_gpu_hours": 3.924692396387044
+      }
+    },
+    {
+      "arm": "zero_margin",
+      "seed": 137,
+      "job": "b5fde072aa5b4410",
+      "checkpoint": "libero-effect-zero-margin-seed137-s1-0049700",
+      "policy_sha256": "6d75f4696e523d801d984786a128533b40b3cae6aac7ef8e867d5157ce050482",
+      "config_sha256": "d34dc9e522a5905aee3a51da5e9f3d3efbaf6b8d26b79f157b595f7a7550e93d",
+      "manifest": "014bf564564d03ee5c71c9647e29a5d50453e38f15ecba000ea3ac42a2f05011",
+      "successes": 1896,
+      "n": 2000,
+      "episodes_sha256": "30f19ab3ab710038de4a86b38d2eb8360d5000dceb40558a5d11551affc66118",
+      "steps": 328594,
+      "video_frames": 68485,
+      "suites": {
+        "libero_spatial": 473,
+        "libero_object": 493,
+        "libero_goal": 469,
+        "libero_10": 461
+      },
+      "bowl_triples": 15,
+      "bowl_trials": 16,
+      "bowl_starts_match": true,
+      "bowl_individual": 47,
+      "bowl_both_succeed": 23,
+      "bowl_distinct_paths": 0,
+      "reset_retries": 1,
+      "training": {
+        "below_threshold": 0.18947948964129033,
+        "first_1000_steps": 0.33107225918769834,
+        "last_interval": 0.15746092796325684,
+        "train_gpu_hours": 3.9244806941919443
+      }
+    }
+  ],
+  "conditions": {
+    "full": {
+      "successes": 5737,
+      "n": 6000,
+      "mean": 0.9561666666666667,
+      "sample_sd": 0.010563301251660573,
+      "suites": {
+        "libero_spatial": 0.9573333333333334,
+        "libero_object": 0.9846666666666667,
+        "libero_goal": 0.956,
+        "libero_10": 0.9266666666666666
+      }
+    },
+    "no_align": {
+      "successes": 5738,
+      "n": 6000,
+      "mean": 0.9563333333333333,
+      "sample_sd": 0.0033291640592396855,
+      "suites": {
+        "libero_spatial": 0.956,
+        "libero_object": 0.9886666666666667,
+        "libero_goal": 0.958,
+        "libero_10": 0.9226666666666666
+      }
+    },
+    "zero_margin": {
+      "successes": 5688,
+      "n": 6000,
+      "mean": 0.948,
+      "sample_sd": 0.0025000000000000022,
+      "suites": {
+        "libero_spatial": 0.9506666666666667,
+        "libero_object": 0.9806666666666667,
+        "libero_goal": 0.948,
+        "libero_10": 0.9126666666666666
+      }
+    }
+  },
+  "full_minus_control": {
+    "no_align": {
+      "n": 6000,
+      "both_succeed": 5535,
+      "full_only": 202,
+      "control_only": 203,
+      "both_fail": 60,
+      "gain_pp": -0.016667,
+      "task_ci_pp": [
+        -0.566667,
+        0.55
+      ],
+      "crossed_ci_pp": [
+        -1.3,
+        1.283333
+      ],
+      "seeds": {
+        "42": {
+          "n": 2000,
+          "both_succeed": 1847,
+          "full_only": 76,
+          "control_only": 58,
+          "both_fail": 19,
+          "gain_pp": 0.9
+        },
+        "73": {
+          "n": 2000,
+          "both_succeed": 1858,
+          "full_only": 68,
+          "control_only": 59,
+          "both_fail": 15,
+          "gain_pp": 0.45
+        },
+        "137": {
+          "n": 2000,
+          "both_succeed": 1830,
+          "full_only": 58,
+          "control_only": 86,
+          "both_fail": 26,
+          "gain_pp": -1.4
+        }
+      },
+      "suites": {
+        "libero_spatial": {
+          "n": 1500,
+          "both_succeed": 1389,
+          "full_only": 47,
+          "control_only": 45,
+          "both_fail": 19,
+          "gain_pp": 0.133333
+        },
+        "libero_object": {
+          "n": 1500,
+          "both_succeed": 1462,
+          "full_only": 15,
+          "control_only": 21,
+          "both_fail": 2,
+          "gain_pp": -0.4
+        },
+        "libero_goal": {
+          "n": 1500,
+          "both_succeed": 1387,
+          "full_only": 47,
+          "control_only": 50,
+          "both_fail": 16,
+          "gain_pp": -0.2
+        },
+        "libero_10": {
+          "n": 1500,
+          "both_succeed": 1297,
+          "full_only": 93,
+          "control_only": 87,
+          "both_fail": 23,
+          "gain_pp": 0.4
+        }
+      }
+    },
+    "zero_margin": {
+      "n": 6000,
+      "both_succeed": 5502,
+      "full_only": 235,
+      "control_only": 186,
+      "both_fail": 77,
+      "gain_pp": 0.816667,
+      "task_ci_pp": [
+        0.166667,
+        1.533333
+      ],
+      "crossed_ci_pp": [
+        -0.45,
+        2.233333
+      ],
+      "seeds": {
+        "42": {
+          "n": 2000,
+          "both_succeed": 1844,
+          "full_only": 79,
+          "control_only": 57,
+          "both_fail": 20,
+          "gain_pp": 1.1
+        },
+        "73": {
+          "n": 2000,
+          "both_succeed": 1838,
+          "full_only": 88,
+          "control_only": 53,
+          "both_fail": 21,
+          "gain_pp": 1.75
+        },
+        "137": {
+          "n": 2000,
+          "both_succeed": 1820,
+          "full_only": 68,
+          "control_only": 76,
+          "both_fail": 36,
+          "gain_pp": -0.4
+        }
+      },
+      "suites": {
+        "libero_spatial": {
+          "n": 1500,
+          "both_succeed": 1386,
+          "full_only": 50,
+          "control_only": 40,
+          "both_fail": 24,
+          "gain_pp": 0.666667
+        },
+        "libero_object": {
+          "n": 1500,
+          "both_succeed": 1449,
+          "full_only": 28,
+          "control_only": 22,
+          "both_fail": 1,
+          "gain_pp": 0.4
+        },
+        "libero_goal": {
+          "n": 1500,
+          "both_succeed": 1375,
+          "full_only": 59,
+          "control_only": 47,
+          "both_fail": 19,
+          "gain_pp": 0.8
+        },
+        "libero_10": {
+          "n": 1500,
+          "both_succeed": 1292,
+          "full_only": 98,
+          "control_only": 77,
+          "both_fail": 33,
+          "gain_pp": 1.4
+        }
+      }
+    }
+  }
+}

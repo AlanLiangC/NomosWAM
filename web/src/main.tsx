@@ -75,7 +75,7 @@ function Stats({ rows }: { rows: [string, string][] }) {
   )
 }
 function Training({ runs, checkpoint }: { runs: Run[]; checkpoint?: string }) {
-  const [name, pick] = useState(''),
+  const [name, pick] = useState(() => initial.get('run') ?? ''),
     [data, set] = useState<Metric[]>([])
   const run = selectedRun(runs, name, checkpoint),
     m = run?.latest
@@ -142,8 +142,10 @@ function Training({ runs, checkpoint }: { runs: Run[]; checkpoint?: string }) {
             RoboTwin 双臂 · {run.action_mode === 'relative' ? '相对起点的关节位移' : '绝对关节位置'} · 10 个预测点覆盖 {run.spacing * 10} 步 · 两个夹爪连续控制{run.execution === 'overlap' && ' · 每 10 步更新并交接计划'}
           </p>}
           <p>
-            每个起点检查 {m.candidates ?? 1} 个候选。预测效果得分比示范低超过 {run.tolerance} 才触发语义纠正，本区间触发比例为 {pct(m.semantic_active)}。
-            达标的候选都没有额外语义损失，动作模仿仍然生效。语义损失权重为 {m.semantic_weight}。
+            每个起点检查 {m.candidates ?? 1} 个候选。本区间有 {pct(m.semantic_active)} 的候选得分比示范低超过 {run.tolerance}。
+            {m.semantic_weight === 0
+              ? '这组关闭了语义损失，仍计算分数供分析，语义项传给策略的梯度为零。'
+              : <>只有低于下限的候选会受到额外纠正，语义损失权重为 {m.semantic_weight}。动作模仿仍然生效。</>}
           </p>
         </section>
       )}
@@ -346,6 +348,8 @@ function App() {
     const location = new URL(window.location.href)
     location.searchParams.set('job', job.id)
     location.searchParams.set('view', views[page])
+    if (page !== 1) location.searchParams.delete('run')
+    if (page !== 5) location.searchParams.delete('study')
     window.history.replaceState(null, '', location)
   }, [job?.id, page])
   const refresh = () =>
@@ -490,7 +494,7 @@ function App() {
           />
         )}
         {page === 1 ? (
-          <Training runs={data.runs} checkpoint={job?.checkpoints[0]} />
+          <Training runs={data.runs} checkpoint={training ? undefined : job?.checkpoints[0]} />
         ) : page === 5 ? (
           <Research runs={data.runs} current={job} report={report} />
         ) : page === 4 ? (

@@ -1,0 +1,268 @@
+{
+  "checkpoint": "libero-semantic-v4-effect-seed42-s1-0049700",
+  "source": "libero-semantic-v2-seed42-s1-0049700",
+  "panel_sha256": "955aee47c44372fdef1b6667bc538886d948034294420ba6fcf6fe86b572992a",
+  "all": {
+    "anchor_success": 196,
+    "failures": 26,
+    "risks": {
+      "action_rmse": {
+        "auc": 0.5516968325791856,
+        "ci": [
+          0.4514148945320693,
+          0.6582759627525252
+        ],
+        "valid_draws": 10000,
+        "semantic_minus_this_ci": [
+          -0.046587762889484956,
+          0.08198127104377098
+        ]
+      },
+      "effect_distance": {
+        "auc": 0.5660633484162896,
+        "ci": [
+          0.4590636706724528,
+          0.6816277067133394
+        ],
+        "valid_draws": 10000,
+        "semantic_minus_this_ci": [
+          -0.03285837438423651,
+          0.04895231809932354
+        ]
+      },
+      "other_instructions": {
+        "auc": 0.49411764705882355,
+        "ci": [
+          0.37927059229488896,
+          0.6170042725012604
+        ],
+        "valid_draws": 10000,
+        "semantic_minus_this_ci": [
+          0.018729244681698676,
+          0.1491582044096844
+        ]
+      },
+      "semantic_gap": {
+        "auc": 0.5744343891402715,
+        "ci": [
+          0.4723080786162959,
+          0.6818700489282385
+        ],
+        "valid_draws": 10000
+      }
+    }
+  },
+  "modes": {
+    "open": {
+      "anchor_success": 66,
+      "failures": 7,
+      "risks": {
+        "action_rmse": {
+          "auc": 0.5532687651331719,
+          "ci": [
+            0.26514922224667986,
+            0.8274276079984908
+          ],
+          "valid_draws": 9996,
+          "semantic_minus_this_ci": [
+            0.024973060344827505,
+            0.32956321022727275
+          ]
+        },
+        "effect_distance": {
+          "auc": 0.7094430992736077,
+          "ci": [
+            0.49137931034482757,
+            0.9043507959135186
+          ],
+          "valid_draws": 9996,
+          "semantic_minus_this_ci": [
+            -0.04035509446693658,
+            0.0824400960895214
+          ]
+        },
+        "other_instructions": {
+          "auc": 0.6997578692493946,
+          "ci": [
+            0.5133721891534391,
+            0.8802083333333334
+          ],
+          "valid_draws": 9996,
+          "semantic_minus_this_ci": [
+            -0.05533154121863808,
+            0.10967947662936137
+          ]
+        },
+        "semantic_gap": {
+          "auc": 0.7239709443099274,
+          "ci": [
+            0.5354675790159662,
+            0.8961763105492266
+          ],
+          "valid_draws": 9996
+        }
+      }
+    },
+    "side": {
+      "anchor_success": 66,
+      "failures": 16,
+      "risks": {
+        "action_rmse": {
+          "auc": 0.46,
+          "ci": [
+            0.2993778335533655,
+            0.6055398158516858
+          ],
+          "valid_draws": 10000,
+          "semantic_minus_this_ci": [
+            -0.24400119047619048,
+            0.2035073511394266
+          ]
+        },
+        "effect_distance": {
+          "auc": 0.36125,
+          "ci": [
+            0.20305413832199545,
+            0.543800067035361
+          ],
+          "valid_draws": 10000,
+          "semantic_minus_this_ci": [
+            -0.09508595571095571,
+            0.24700065319717573
+          ]
+        },
+        "other_instructions": {
+          "auc": 0.4,
+          "ci": [
+            0.2597674079626853,
+            0.5451403601694914
+          ],
+          "valid_draws": 10000,
+          "semantic_minus_this_ci": [
+            -0.10919660967835414,
+            0.19260300711193562
+          ]
+        },
+        "semantic_gap": {
+          "auc": 0.435,
+          "ci": [
+            0.29669850498338873,
+            0.591668771043771
+          ],
+          "valid_draws": 10000
+        }
+      }
+    },
+    "resample": {
+      "anchor_success": 64,
+      "failures": 3,
+      "risks": {
+        "action_rmse": {
+          "auc": 0.5901639344262295,
+          "ci": [
+            0.04918032786885246,
+            0.9166666666666666
+          ],
+          "valid_draws": 9550,
+          "semantic_minus_this_ci": [
+            -0.842312030075188,
+            0.4918032786885246
+          ]
+        },
+        "effect_distance": {
+          "auc": 0.6010928961748634,
+          "ci": [
+            0.0,
+            0.9558823529411765
+          ],
+          "valid_draws": 9550,
+          "semantic_minus_this_ci": [
+            -0.8732394366197183,
+            0.5373134328358209
+          ]
+        },
+        "other_instructions": {
+          "auc": 0.5191256830601093,
+          "ci": [
+            0.09090909090909091,
+            1.0
+          ],
+          "valid_draws": 9550,
+          "semantic_minus_this_ci": [
+            -0.16129032258064513,
+            0.13043478260869562
+          ]
+        },
+        "semantic_gap": {
+          "auc": 0.47540983606557374,
+          "ci": [
+            0.0,
+            0.90625
+          ],
+          "valid_draws": 9550
+        }
+      }
+    }
+  },
+  "threshold_study": {
+    "margin": 0.025,
+    "seeds": {
+      "42": {
+        "checkpoint": "libero-semantic-v4-effect-seed42-s1-0049700",
+        "semantic_auc": 0.5744343891402715,
+        "action_auc": 0.5516968325791856,
+        "successful_B": {
+          "n": 170,
+          "accepted_at_zero": 32,
+          "accepted_at_margin": 98,
+          "newly_accepted": 66
+        },
+        "failed_B": {
+          "n": 26,
+          "accepted_at_zero": 1,
+          "accepted_at_margin": 15,
+          "newly_accepted": 14
+        }
+      },
+      "73": {
+        "checkpoint": "libero-effect-full-seed73-s1-0049700",
+        "semantic_auc": 0.5479638009049774,
+        "action_auc": 0.5516968325791856,
+        "successful_B": {
+          "n": 170,
+          "accepted_at_zero": 32,
+          "accepted_at_margin": 99,
+          "newly_accepted": 67
+        },
+        "failed_B": {
+          "n": 26,
+          "accepted_at_zero": 2,
+          "accepted_at_margin": 16,
+          "newly_accepted": 14
+        }
+      },
+      "137": {
+        "checkpoint": "libero-effect-full-seed137-s1-0049700",
+        "semantic_auc": 0.4986425339366516,
+        "action_auc": 0.5516968325791856,
+        "successful_B": {
+          "n": 170,
+          "accepted_at_zero": 31,
+          "accepted_at_margin": 98,
+          "newly_accepted": 67
+        },
+        "failed_B": {
+          "n": 26,
+          "accepted_at_zero": 4,
+          "accepted_at_margin": 17,
+          "newly_accepted": 13
+        }
+      }
+    },
+    "mean_auc_delta": -0.011349924585218737,
+    "task_ci": [
+      -0.08550914972914228,
+      0.05408864069706742
+    ]
+  }
+}

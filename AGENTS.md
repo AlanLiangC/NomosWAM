@@ -10,3 +10,9 @@
 
 - 训练使用 [effect.yaml](configs/experiment/effect.yaml) 和 `bash scripts/train_semantic.sh`，完整流程见[训练与验证](docs/code_plan.md)。
 - [当前结果](docs/results.md)分开记录正式仿真、同场景换指令、动作分叉和梯度审计。正式成功率反映整套策略表现，语义项的独立贡献看配对对照。
+
+## 正式结果和消融
+
+- 论文数字从 [逐任务表](docs/data/benchmark_tasks.csv) 和 [核验报告](docs/data/benchmarks.json) 读取。LIBERO 正式任务 `0214565cb6634e1c`，RoboTwin 正式任务 `8f97cdb39fe54589`。保留它们的队列记录、轨迹、视频、选定 EMA 和数据清单。网页入口 `bash scripts/serve_portal.sh`。
+- [LIBERO 消融](docs/ablation.md)用 `bash scripts/run_libero_ablation.sh`，报告用 `python scripts/report_libero_ablation.py`。固定评测种子 42，独立改变训练种子。三组均在相同官方开局上测全套，额外换指令和动作分叉单列。
+- 当前 [RoboTwin](docs/robotwin.md) 使用 `robotwin_wam.yaml`，训练入口 `bash scripts/train_robotwin_wam.sh full`，命令行复核使用 `python scripts/eval_robotwin_wam.py`。

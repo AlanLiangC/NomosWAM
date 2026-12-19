@@ -89,6 +89,7 @@ def submit(
     seed=42,
     instruction="unseen",
     auto=False,
+    reference=None,
 ):
     reg = models()
     if not 1 <= len(checkpoints) <= 2 or any(c not in reg for c in checkpoints):
@@ -134,6 +135,31 @@ def submit(
         )
     elif all(reg[c][0].get("variant") == "Semantic" for c in checkpoints):
         config["video_stride"] = EVAL[bench]["full_video_stride"] if preset == "full" else 1
+    if reference is not None:
+        original = job(reference)
+        if (
+            bench != "libero"
+            or preset != "full"
+            or len(checkpoints) != 1
+            or len(original["checkpoints"]) != 1
+            or original["state"] != "completed"
+            or original["cases"] != [list(c) for c in cases]
+            or original["done"] != len(cases) * trials
+            or any(
+                original[k] != config[k]
+                for k in (
+                    "benchmark",
+                    "trials",
+                    "preset",
+                    "instruction",
+                    "seed",
+                    "render_size",
+                    "video_stride",
+                )
+            )
+        ):
+            raise ValueError("Reference protocol does not match the LIBERO ablation")
+        config["reference"] = reference
     jid = uuid.uuid4().hex[:16]
     with closing(db()) as con:
         con.execute(

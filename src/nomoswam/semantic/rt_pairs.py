@@ -16,7 +16,7 @@ from nomoswam.data.manifest import tasks as benchmark_tasks
 from nomoswam.orchestration import store
 
 BASE = "robotwin-semantic-effect-seed42-s1-0086420"
-ROOT = RUNS / "reports/robotwin-v2"
+ROOT = RUNS / "reports/robotwin-v3/development"
 TASKS = (
     "blocks_ranking_rgb",
     "blocks_ranking_size",
@@ -31,6 +31,18 @@ TASKS = (
     "adjust_bottle",
     "click_alarmclock",
 )
+
+
+def registered(checkpoint):
+    """The historical gate policy is kept for replay, outside the active model catalog."""
+    models = store.models()
+    if checkpoint == BASE and checkpoint not in models:
+        directory = ROOT / "reference"
+        meta = read(directory / "meta.json")
+        if meta["id"] != BASE or not (directory / "policy.pt").is_file():
+            raise ValueError("Invalid reference policy for the RoboTwin development panel")
+        return meta, directory
+    return models[checkpoint]
 
 
 def panel(all_tasks=False):
@@ -79,7 +91,7 @@ def run(args, rank, *, root=None, assigned=None, preset="dev"):
     from .rt_wam import REFERENCE, Deployment
 
     policy = (
-        Deployment("cuda:0") if args.checkpoint == REFERENCE else Policy(store.models()[args.checkpoint])
+        Deployment("cuda:0") if args.checkpoint == REFERENCE else Policy(registered(args.checkpoint))
     )
     text, lock = Text("cuda"), Lock()
     config = {"benchmark": "robotwin", "seed": args.seed, "instruction": "unseen", "preset": preset}
@@ -310,7 +322,7 @@ def main():
     from .rt_wam import REFERENCE
 
     if args.checkpoint != REFERENCE:
-        meta = store.models()[args.checkpoint][0]
+        meta = registered(args.checkpoint)[0]
         if meta["benchmark"] != "robotwin":
             raise ValueError("Expected a RoboTwin policy")
         wam = "wam_policy" in meta

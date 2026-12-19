@@ -3,7 +3,7 @@ import json
 import math
 from statistics import median
 
-from nomoswam.config import RUNS, read
+from nomoswam.config import RUNS, config, read
 from nomoswam.evaluation.metrics import compare
 from nomoswam.training.schedule import interval_end, suffix
 
@@ -46,6 +46,52 @@ def metrics(name):
                 if line.endswith("\n"):
                     out.append(json.loads(line))
     return out
+
+
+def libero_ablation():
+    """Small read-only overview. Show final contrasts only for the verified job set."""
+    from nomoswam.semantic.ablation import recipe
+
+    plan = config("experiment/libero_ablation")
+    jobs = {j["id"]: j for j in store.jobs(-1)}
+    cells = []
+    for seed in plan["seeds"]:
+        for arm in plan["arms"]:
+            cfg = recipe(arm, seed)
+            folder = RUNS / "experiments" / cfg["name"]
+            status = read(folder / "status.json") if (folder / "status.json").exists() else {}
+            cell = {
+                "name": cfg["name"],
+                "seed": seed,
+                "arm": arm,
+                "weight": cfg["semantic"],
+                "tolerance": cfg["tolerance"],
+                "state": status.get("state", "pending"),
+            }
+            if (folder / "latest.json").exists():
+                current = read(folder / "latest.json")
+                cell.update(step=current["step"], steps=current["total"])
+            job = jobs.get(status.get("job"))
+            if (
+                job
+                and len(job["checkpoints"]) == 1
+                and job["checkpoints"][0].startswith(cfg["name"] + "-s")
+            ):
+                cell.update(job=job["id"], done=job["done"], total=job["total"], state=job["state"])
+                if job["state"] == "completed":
+                    report = read(RUNS / "evaluations" / job["id"] / "summary.json")
+                    cell["wins"] = sum(round(r["success"] * r["n"]) for r in report["tasks"])
+            cells.append(cell)
+    result = {"cells": cells, "eval_seed": plan["eval_seed"]}
+    file = RUNS / "reports/libero-ablation/report.json"
+    if file.exists() and all(c["state"] == "completed" for c in cells):
+        report = read(file)
+        if report["plan"] == plan and all(
+            (c["arm"], c["seed"], c["job"], c["wins"]) == (r["arm"], r["seed"], r["job"], r["successes"])
+            for c, r in zip(cells, report["runs"], strict=True)
+        ):
+            result["contrasts"] = report["full_minus_control"]
+    return result
 
 
 def covered_rounds(job, rows):

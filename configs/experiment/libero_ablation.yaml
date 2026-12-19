@@ -1,0 +1,10 @@
+# Freeze the evaluation seed and first observation independently of training.
+reference: 0214565cb6634e1c
+eval_seed: 42
+seeds: [42, 73, 137]
+arms:
+  full: {}
+  no_align: {semantic: 0.0}
+  zero_margin: {tolerance: 0.0}
+resamples: 10000
+bootstrap_seed: 2026
