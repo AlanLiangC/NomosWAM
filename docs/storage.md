@@ -46,6 +46,7 @@ df -h "$TMPDIR" "$XDG_CACHE_HOME" .runtime runs
 | RoboTwin 选型与启动核验 | `runs/experiments/robotwin-wam-visual-v2-seed42-pilot/` 与 `runs/reports/robotwin-v3/development/`，后者的 `reference/` 仅供复现开发开局 |
 | 双臂复核与审计 | `runs/reports/robotwin-v3/` 中的 `round-42-0/`、`final-pairs.json`、`effect-audit.json`、`arm-audit.json` 和 `arm-policy.json` |
 | LIBERO 三组消融 | 原始模型复用种子 42 的正式结果。新增 `runs/experiments/libero-effect-*-seed*/` 与对应 `full.json` 记录的评测目录，日志在 `.runtime/logs/libero-ablation/`，复核在 `runs/reports/libero-ablation/` |
+| NomosWAM-C2 三种子验证与探索筛选 | `runs/reports/libero-c2-study/` 保存 3 种子独立生成式 IDM、18 组模型权重、18,000 局官方初态评测记录；`runs/reports/icml-explore/` 保存 5 轮 8 卡机制探针与压力测试记录；导出表格位于 `docs/data/libero_c2_study.json` 与 `docs/data/libero_c2_tasks.csv` |
 | LIBERO 审计 | `runs/reports/libero-semantic-v4-effect-seed42/` 保留梯度、分叉、恢复记录。`runs/reports/semantic-branches-v1/` 保留 240 对固定干预和 SHA-256 清单 |
 | 便于分享的表格 | [docs/data](data/) 只包含小型汇总、逐项计数与校验摘要。原始视频、数据、日志、断点、预训练参数及网页数据库留在项目盘 |
 | 网页与后台 | `runs/queue.db` 存储任务与逐局元数据，训练和评测由 `runs/gpus.lock` 串行调度。网页日志 `.runtime/logs/portal/8772.log`，启动 `bash scripts/serve_portal.sh` |
