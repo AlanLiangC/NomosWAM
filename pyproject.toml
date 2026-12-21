@@ -4,9 +4,30 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nomoswam"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.10"
-description = "Semantic alignment of manipulation policies through differentiable world models"
+description = "NomosWAM: Decoupled causal verification for world-action manipulation policies across single-arm and bimanual robots"
+readme = "README.md"
+license = {file = "LICENSE"}
+keywords = [
+ "robotics",
+ "world-action-models",
+ "visuomotor-policy",
+ "flow-matching",
+ "causal-verification",
+ "libero",
+ "robotwin",
+]
+classifiers = [
+ "Development Status :: 4 - Beta",
+ "Intended Audience :: Science/Research",
+ "License :: OSI Approved :: MIT License",
+ "Programming Language :: Python :: 3",
+ "Programming Language :: Python :: 3.10",
+ "Programming Language :: Python :: 3.11",
+ "Programming Language :: Python :: 3.12",
+ "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
  "torch>=2.7,<2.11", "torchvision>=0.22,<0.26", "einops>=0.8", "numpy>=1.26,<3", "pyarrow>=18", "av>=15,<18", "opencv-python-headless>=4.9,<4.12", "pillow>=10",
  "transformers==4.49.0", "huggingface-hub==0.29.2", "omegaconf>=2.3", "rich>=13",

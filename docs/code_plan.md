@@ -111,7 +111,7 @@ tail -n 3 "$run/metrics.jsonl"
 
 [评测协议](../configs/evaluation/protocol.yaml)规定 20 Hz 控制，每 10 步重新观察和规划，单卡最多 8 个并行环境。Spatial、Object、Goal 每局最多 400 步，Long 最多 700 步。正式全量视频每 5 个控制步采一帧并保留终止帧，控制轨迹逐步保存。另跑 [8 个场景的同初态放碗检查](../src/nomoswam/semantic/paired.py)。
 
-服务未启动时运行 `bash scripts/serve_portal.sh`。访问 [127.0.0.1:8772](http://127.0.0.1:8772)，远程可用 SSH 或平台端口转发。选择「新建评测」后依次选择本地断点、任务和试次数。「研究验证」页显示实际评测结果、训练纠正比例，并提供手动调整示例得分的滑块。单模型可查看实时视频与逐步动作。双模型在相同场景和指令下评测，比较时只统计双方均完成且开局匹配的回合。当前正式任务号是 `0214565cb6634e1c`。
+服务未启动时运行 `bash scripts/serve_portal.sh`，默认监听本地 `127.0.0.1:8772`（远程可用 SSH 端口转发）。选择「新建评测」后依次选择本地断点、任务和试次数。「研究验证」页显示实际评测结果、训练纠正比例，并提供手动调整示例得分的滑块。单模型可查看实时视频与逐步动作。双模型在相同场景和指令下评测，比较时只统计双方均完成且开局匹配的回合。当前正式任务号是 `0214565cb6634e1c`。
 
 ## 5. 一次完整复核
 
@@ -173,4 +173,26 @@ CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytho
 npm --prefix web run build
 ```
 
-[消融测试](../tests/test_libero_ablation.py)覆盖配置差异、禁止漏局、初态错配、种子配对与梯度。额外检查见 [语义损失](../tests/test_effect.py)、[RoboTwin 时序](../tests/test_rt_wam.py)、[仿真协议](../tests/test_evaluation_protocol.py)和[网页队列](../tests/test_service.py)。
+[消融测试](../tests/test_libero_ablation.py)覆盖配置差异、禁止漏局、初态错配、种子配对与梯度。额外检查见 [因果不变量](../tests/test_c2.py)、[语义损失](../tests/test_effect.py)、[RoboTwin 时序](../tests/test_rt_wam.py)、[仿真协议](../tests/test_evaluation_protocol.py)和[网页队列](../tests/test_service.py)。
+
+## 8. NomosWAM 提议—验证—蒸馏实验入口
+
+在完成基础环境准备后，可直接运行以下命令复现全部 NomosWAM 因果验证与跨具身实验（详见[诊断与验证研究](c2_study.md)）：
+
+```bash
+source scripts/storage_env.sh
+source .venv/bin/activate
+
+# 1. LIBERO-10% 无动作视频（干净 & 50% 未清洗，3 种子 × 1,000 局 = 18,000 局）
+python -u scripts/run_c2_study.py --steps 12000 --eval-trials 25
+python scripts/report_c2_study.py
+
+# 2. LIBERO-10% 动作损坏解耦消融（独立验证控制仿射世界模型 E_phi）
+python -u scripts/run_libero_action_ablation.py
+
+# 3. LIBERO-100% 无奖励自主改进（2,000 官方局）
+python -u scripts/run_libero_100pct_nomoswam.py
+
+# 4. RoboTwin 2.0 6.02B 双臂因果验证（12 难任务 × 200 局 = 2,400 局）
+python -u scripts/run_robotwin_nomoswam.py
+```

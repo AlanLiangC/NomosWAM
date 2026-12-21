@@ -388,9 +388,9 @@ $S_{\rm fixed}$ 在这条梯度路径上固定方向和世界模型参数，保�
 
 [两套正式评测](results.md)报告最终策略的闭环表现。[LIBERO 配对消融](ablation.md)通过分别移除语义项和容差，估计训练目标的影响。[动作分叉](results.md#动作分叉)比较真实任务中替代动作的风险排序。局部进展与整局成功的区别在这里尤其重要。
 
-## 7. 双重去混淆与无动作视频验证（NomosWAM-C2）
+## 7. 双重去混淆与只读因果验证（NomosWAM）
 
-前述基本形式在 100% 全标注 LIBERO 上受限于基线饱和（95.63%）与三类结构性病症。将这一框架推广到**稀缺动作标注 + 未清洗无动作视频**（每任务仅 2–4 条带动作示范，其余 90% 为无动作且可能混有失败与错任务片段的视频）时，我们提出 **NomosWAM-C2**，以两条可辨识性定理与一条对偶优化原则逐一消除三大病症。实验与图表详见 [NomosWAM-C2 专题研究](c2_study.md)。
+前述可微世界-动作基线在 100% 全标注 LIBERO 上受限于基线饱和（95.63%）与三类结构性病症。将这一框架推广到**稀缺动作标注、未清洗无动作视频以及无奖励自主交互**时，**NomosWAM** 以两条可辨识性定理与一条对偶优化原则逐一消除三大病症，并原生扩展至 60.2 亿参数双臂策略（156 维双臂接触门控动作特征与 50 任务对比方向）。实验与图表详见 [诊断与验证研究](c2_study.md)。
 
 ### 7.1 定理 1：专家流形上的动作混淆与控制仿射世界模型
 
@@ -439,7 +439,7 @@ $$
 
 当无动作视频状态 $z\in\mathcal D_U$ 缺乏监督动作 $A^e$ 时，直接最小化 $\ell_{\rm sem}(\pi_\theta(z,c,\xi))$ 等价于在 $\mathbb R^{Hd_a}$ 中沿 $\nabla_A S_{z,c}(A)$ 做无约束上升。由于控制仿射映射 $E_\phi(z,A)=\mathbf J_\phi(z)f(z,A)$ 对位姿分量齐次线性且 $\dim(A)=70$ 远高于真实单步物理自由度，沿正向奇异向量放大 $\|u\|$ 可将预测变化推向单位球边界，同时在 $\ker(\mathbf J_\phi(z))$ 方向自由漂移，导致策略输出撞墙饱和动作（实测 `abs` 翻倍，闭环成功率从 59.75% 崩溃至 8.75%）。
 
-因此，**NomosWAM-C2 禁止通过前向世界模型向无标注动作回传梯度**，改为对偶的**“逆向提议—前向验证”**：
+因此，**NomosWAM 禁止通过前向世界模型向无标注动作回传梯度**，改为对偶的**“提议—验证—蒸馏”**：
 1. 用在 $\mathcal D_L$ 上训练的 4 步端点流匹配逆动力学模型 $I_\omega(o_t, q_t, o_{t+H}, \xi)$（严格不接收未来本体 $q_{t+H}$）为每段无动作视频生成 $M=4$ 个位于真实动作流形内的尖锐候选 $\hat A_1,\dots,\hat A_M$；
 2. 利用双重去混淆验证器计算观测语义置信度 $w_{\rm obs}=p_\psi(c\mid\bar z,u_{\rm obs})\,\sigma((s_c(u_{\rm obs})-0.30)/0.08)$，再通过 $E_{\bar\phi}(\bar z,\hat A_m)$ 选出兼顾前向-逆向循环一致性与语义进展的最佳候选 $m^*=\arg\max_m(0.55\,u_{\rm obs}^\top\hat u_m + 0.45\,D_{\bar\psi}(\bar z,c)^\top\hat u_m)$ 并赋予动作因果权重 $w_{\rm act}$；
 3. 以几何平均置信度 $w=\sqrt{w_{\rm obs}w_{\rm act}}\in[0,1]$ 进行**非归一化加权蒸馏**（$\mathbb E_{\mathcal D_U}[w\cdot\ell_{\rm act}(\hat A_{m^*})]$）与加权视觉预测对齐（VPA），确保高噪声批次不会因分母归一化而被重新放大。
@@ -448,7 +448,8 @@ $$
 
 - [状态编码、时间采样、五次共享转移及固定参数调用](../src/nomoswam/semantic/model.py) 对应 `Policy.encode`、`supervision_times`、`Dynamics.forward`、`fixed`。
 - [动作终点预测、变化缩放和联合损失](../src/nomoswam/semantic/effect.py) 对应 `EffectPolicy.imitation`、`EffectPolicy.sample`、`unit`、`EffectModel.score`、`align` 和 `components`。
-- [NomosWAM-C2 双重去混淆与逆向提议—前向验证](../src/nomoswam/semantic/c2.py) 对应 `ControlAffineVisualWorld`、`ContrastiveDirection`、`GenerativeIDM` 与 `verify_proposals`。
+- [单臂双重去混淆与提议-验证模块](../src/nomoswam/semantic/c2.py) 对应 `ControlAffineVisualWorld`、`ContrastiveDirection`、`GenerativeIDM` 与 `verify_proposals`。
+- [双臂 6.02B 因果验证模块](../src/nomoswam/semantic/rt_c2.py) 对应 156 维双臂控制仿射世界模型与 50 任务对比方向验证器。
 - [LIBERO 窗口](../src/nomoswam/semantic/data.py)与 [RoboTwin 窗口及动作变换](../src/nomoswam/semantic/rt_wam_data.py)确定后继时刻、动作目标和尾部掩码。
 - [训练循环](../src/nomoswam/semantic/effect_train.py)、[C2 三种子研究脚本](../scripts/run_c2_study.py)与[部署入口](../src/nomoswam/evaluation/worker.py)分别负责梯度更新、滑动平均和执行。正式配置见 [LIBERO](../configs/experiment/effect.yaml) 和 [RoboTwin](../configs/experiment/robotwin_wam.yaml)。
 - [语义损失单元测试](../tests/test_effect.py)、[C2 因果不变量与零泄漏测试](../tests/test_c2.py)与[双臂接口测试](../tests/test_rt_wam.py)覆盖门槛边界、梯度隔离、静止不变性、位姿反对称性、动作时序和导出一致性。

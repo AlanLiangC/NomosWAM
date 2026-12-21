@@ -254,6 +254,18 @@ class RoboTwin:
             left_embodiment_config=load(robot + "/config.yml"),
             right_embodiment_config=load(robot + "/config.yml"),
         )
+        if c.get("fast_eval"):
+            # Skip unused depth/pointcloud/segmentation readbacks; RGB + qpos are all policy uses.
+            args["data_type"] = {
+                "rgb": True,
+                "qpos": True,
+                "endpose": False,
+                "depth": False,
+                "pointcloud": False,
+                "mesh_segmentation": False,
+                "actor_segmentation": False,
+                "third_view": False,
+            }
         return args
 
     @staticmethod
@@ -343,9 +355,60 @@ class RoboTwin:
             if task == "put_object_cabinet":
                 env.origin_z = pos[2]
 
+    @staticmethod
+    def _patch_fast_robot_planner():
+        """In fast_eval qpos mode (no play_once), skip unused 5.5GB CuRobo GPU planner and only init CPU mplib TOPP."""
+        from envs.robot.robot import Robot
+        from envs.robot.planner import MplibPlanner
+
+        if getattr(Robot, "_nomos_fast_patched", False):
+            return
+
+        class _GripperOnlyPlanner:
+            @staticmethod
+            def plan_grippers(now_val, target_val):
+                num_step = 200
+                vals = np.linspace(now_val, target_val, num_step)
+                return {
+                    "num_step": num_step,
+                    "per_step": (target_val - now_val) / num_step,
+                    "result": vals,
+                }
+
+        def _fast_set_planner(self, scene=None):
+            self.communication_flag = False
+            self.left_planner = _GripperOnlyPlanner()
+            self.right_planner = _GripperOnlyPlanner()
+            if self.need_topp:
+                self.left_mplib_planner = MplibPlanner(
+                    self.left_urdf_path,
+                    self.left_srdf_path,
+                    self.left_move_group,
+                    self.left_entity_origion_pose,
+                    self.left_entity,
+                    self.left_planner_type,
+                    scene,
+                )
+                self.right_mplib_planner = MplibPlanner(
+                    self.right_urdf_path,
+                    self.right_srdf_path,
+                    self.right_move_group,
+                    self.right_entity_origion_pose,
+                    self.right_entity,
+                    self.right_planner_type,
+                    scene,
+                )
+
+        Robot.set_planner = _fast_set_planner
+        Robot._nomos_fast_patched = True
+
     def reset(self, c):
         # All benchmark scenes have the same ALOHA embodiment. Keep the vendor
         # planner alive like repeated setup_demo calls in the official evaluator.
+        fast_eval = bool(c.get("fast_eval") and c.get("fixed_prompt"))
+        if fast_eval:
+            self._patch_fast_robot_planner()
+        self.fast_eval = fast_eval
         robot = getattr(self.env, "robot", None)
         if self.env is not None:
             self.env.close_env(clear_cache=(c["trial"] % 5 == 0))
@@ -409,10 +472,27 @@ class RoboTwin:
             render = env._update_render
             if not env.crazy_random_light and not env.render_freq:
                 env._update_render = lambda render=render: render() if env.eval_success else None
+            orig_check = env.check_success
+            if getattr(self, "fast_eval", False):
+                # Throttle expensive 250Hz contact scans inside TOPP substeps to every 10th substep,
+                # and ALWAYS evaluate check_success() at the end of every 50Hz control tick!
+                sub_cnt = [0]
+
+                def _throttled_check(orig=orig_check, cnt=sub_cnt):
+                    cnt[0] += 1
+                    if cnt[0] % 10 != 0:
+                        return False
+                    return orig()
+
+                env.check_success = _throttled_check
             try:
                 env.take_action(np.asarray(command), action_type="qpos")
             finally:
                 env._update_render = render
+                env.check_success = orig_check
+            if getattr(self, "fast_eval", False) and not env.eval_success:
+                if orig_check():
+                    env.eval_success = True
             success = bool(env.eval_success)
             done = success or env.take_action_cnt >= env.step_lim
             if done or i == len(commands) or (offset + i) % stride == 0:

@@ -1,13 +1,29 @@
+# Environments & caches
 .venv/
 .runtime/
-runs/
-checkpoints/
 __pycache__/
 *.py[cod]
+*$py.class
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
+build/
+dist/
+
+# Artifacts, runs & checkpoints
+runs/
+checkpoints/
+wandb/
+*.log
+.env
+.env.*
+
+# Web portal build outputs
 web/node_modules/
 web/dist/
-.DS_Store
+
+# Local paper & OS files
 .paper
+.paper/
+.DS_Store
+Thumbs.db

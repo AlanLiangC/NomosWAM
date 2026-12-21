@@ -4,7 +4,7 @@
 
 **最终策略成功 9,238/10,000 局。** 干净场景 4,655/5,000，随机化场景 4,583/5,000。使用三相机 Fast-WAM，在一个训练循环里联合学习动作适配器、视觉后果和指令方向。最终 EMA 为 `robotwin-wam-visual-v2-seed42-s1-0026680`。
 
-[正式报告](http://127.0.0.1:8772/?job=8f97cdb39fe54589&view=report) · [回放](http://127.0.0.1:8772/?job=8f97cdb39fe54589&view=traces) · [外部对照与证据范围](results.md#robotwin-的正式评测) · [数学定义](method.md#robotwin-的视觉变化评分)
+正式评测任务号 `8f97cdb39fe54589` · [外部对照与证据范围](results.md#robotwin-的正式评测) · [数学定义](method.md#robotwin-的视觉变化评分)
 
 ### 数据与训练预算
 
@@ -44,9 +44,8 @@ bash scripts/train_robotwin_wam.sh all
 
 最终 EMA `robotwin-wam-visual-v2-seed42-s1-0026680` 对应任务 `8f97cdb39fe54589`。使用种子 42、unseen 指令，干净与随机化场景各 50 项，每项 100 局。8 卡每卡同时运行两个仿真环境，共享策略，每路直播显示该卡的第一个环境。已结束的任务保留逐局回放。控制频率 50 Hz，每 10 步录一帧，另存末帧。每步动作和状态都保留。
 
-- [直播](http://127.0.0.1:8772/?job=8f97cdb39fe54589&view=live)可切换 GPU。[指标页](http://127.0.0.1:8772/?job=8f97cdb39fe54589&view=report)同时显示从首轮起连续跑齐的轮次和所有已落盘回合。每一轮有 100 个任务与场景组合。较慢的任务会晚些完成，比较中途成绩优先看完整轮次。
-- [轨迹浏览](http://127.0.0.1:8772/?job=8f97cdb39fe54589&view=traces)中可筛选「仅未成功」，再点「定位」查看录像和动作。选择「新建评测」可提交另一组单模型或双模型配对任务，等待当前 GPU 作业结束。
-- 网页只监听 `127.0.0.1:8772`。远程访问时用平台转发 8772，或运行 `ssh -N -L 8772:127.0.0.1:8772 用户名@训练机`。当前网页和正式评测分属两个后台会话，断开 SSH 后仍会运行。
+- 网页看板支持实时切换 GPU 观看直播、查看已落盘回合与完整轮次统计，以及在轨迹页筛选「仅未成功」并检查录像与逐步动作。
+- 看板默认监听 `127.0.0.1:8772`，远程访问可通过 SSH 端口转发 `ssh -N -L 8772:127.0.0.1:8772 <user>@<host>`。
 
 在仓库根目录执行以下命令恢复网页。容器重启后也用同一命令。共享队列保存在 `runs/queue.db`，调度器取得 GPU 锁后会接续未完成的运行中作业。对已标为失败的作业，在原记录点「重试」即可。
 
@@ -74,3 +73,18 @@ python scripts/check_rt_wam_arm.py --policy
 - `final-pairs.json` 分开汇总开发集与种子 42 的第 0 轮。复核使用冻结的 100 个专家可行开局。原任务已退出队列。[复核程序](../scripts/confirm_rt_wam.py)检查这 100 个开局的整体 SHA-256，读取初态摘要、场景种子、原始文字和步数上限，重新运行发布版和全量模型。每个模型每个任务在每类场景只跑 1 局。逐局记录放在 `round-42-0/`，与正式任务数据库隔离，保留步数、终局判定和策略调用耗时，未录制视频。
 - `effect-audit.json` 使用两版 EMA 的世界模型和方向网络，对同一批留出窗口做换指令和改夹爪检查。`arm-audit.json` 只互换左右臂的单词，在相同真实视觉变化上比较指令方向。`arm-policy.json` 记录原始策略、短训、全量策略在成对指令下的首段关节目标差。加 `--policy` 会同时重算指令方向检查，可省略上一行。
 - 需要补齐仿真记录时，先用 `python -m nomoswam.semantic.rt_pairs --all-tasks --checkpoint robotwin-wam-visual-v2-seed42-s1-0026680 --replan 24` 补开发集，再用 `python scripts/confirm_rt_wam.py` 补首轮复核。两项都只运行缺失开局，使用 8 张卡。正式全套为每模型 10,000 局，另行计分。
+
+### 双臂 NomosWAM 因果验证与高速并行评测
+
+为将 NomosWAM 的“提议—验证—蒸馏”范式扩展至 60.2 亿参数双臂策略并大幅缩短评测耗时，仓库提供以下模块与脚本：
+
+- **双臂因果验证器（[rt_c2.py](../src/nomoswam/semantic/rt_c2.py)）**：采用 156 维双臂接触门控控制仿射世界模型（保持左右臂独立静止与反对称不变性）以及 50 任务跨指令对比方向（对错任务实现 **195×** 权重压制）。
+- **12 难任务污染池验证（[run_robotwin_nomoswam.py](../scripts/run_robotwin_nomoswam.py)）**：在 50% 污染的自主交互池上，NomosWAM (Strict) 在 12 个难任务（2,400 局）取得 **80.21%** 成功率，相对朴素 LoRA（58.33%）提升 **+21.88 pp**，相对仅视觉过滤（50.42%）提升 **+29.79 pp**，且部署无额外开销。
+- **高速并行评测器（[fast_robotwin.py](../src/nomoswam/evaluation/fast_robotwin.py) · [eval_robotwin_fast.py](../scripts/eval_robotwin_fast.py)）**：多卡多环境并行推理与断点续评，用于高效复现 RoboTwin 2.0 闭环成功率。
+
+```bash
+source scripts/storage_env.sh
+source .venv/bin/activate
+python -u scripts/run_robotwin_nomoswam.py
+python -u scripts/eval_robotwin_fast.py --help
+```
